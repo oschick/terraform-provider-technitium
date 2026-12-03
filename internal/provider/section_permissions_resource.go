@@ -10,12 +10,15 @@ import (
 	"strings"
 
 	"github.com/darkhonor/terraform-provider-technitium/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -23,7 +26,17 @@ var (
 	_ resource.Resource                   = &SectionPermissionsResource{}
 	_ resource.ResourceWithImportState    = &SectionPermissionsResource{}
 	_ resource.ResourceWithValidateConfig = &SectionPermissionsResource{}
+	_ resource.ResourceWithModifyPlan     = &SectionPermissionsResource{}
 )
+
+// permissionSections are the server's PermissionSection names except Unknown.
+// The server parses the value case-insensitively and also accepts numbers and
+// comma lists, which would bypass the forced-group handling, so the exact
+// names are enforced here.
+var permissionSections = []string{
+	"Dashboard", "Zones", "Cache", "Allowed", "Blocked", "Apps",
+	"DnsClient", "Settings", "DhcpServer", "Administration", "Logs",
+}
 
 func NewSectionPermissionsResource() resource.Resource {
 	return &SectionPermissionsResource{}
@@ -78,8 +91,11 @@ func (r *SectionPermissionsResource) Schema(_ context.Context, _ resource.Schema
 			"section": schema.StringAttribute{
 				Description: "The permission section name as the server spells it, e.g. Dashboard, Zones, " +
 					"Cache, Allowed, Blocked, Apps, DnsClient, Settings, DhcpServer, Administration or Logs. " +
-					"The server validates the name.",
+					"Must be one of these names, case-sensitive.",
 				Required: true,
+				Validators: []validator.String{
+					stringvalidator.OneOf(permissionSections...),
+				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -135,13 +151,34 @@ func (r *SectionPermissionsResource) ValidateConfig(ctx context.Context, req res
 		return
 	}
 
+	rejectForcedGroups(section, perms, &resp.Diagnostics)
+}
+
+// ModifyPlan repeats the forced-group check once the section is known. At
+// validate time the section can still be unknown, which leaves the
+// section-specific forced groups unchecked.
+func (r *SectionPermissionsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var section types.String
+	var perms types.Map
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("section"), &section)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("group_permissions"), &perms)...)
+	if resp.Diagnostics.HasError() || perms.IsNull() || perms.IsUnknown() {
+		return
+	}
+	rejectForcedGroups(section, perms, &resp.Diagnostics)
+}
+
+func rejectForcedGroups(section types.String, perms types.Map, diags *diag.Diagnostics) {
 	sectionName := ""
 	if !section.IsNull() && !section.IsUnknown() {
 		sectionName = section.ValueString()
 	}
 	for name := range perms.Elements() {
 		if client.IsForcedPermissionGroup(sectionName, name) {
-			resp.Diagnostics.AddAttributeError(path.Root("group_permissions").AtMapKey(name),
+			diags.AddAttributeError(path.Root("group_permissions").AtMapKey(name),
 				"Group is forced by the server",
 				fmt.Sprintf("%q always has view/modify/delete on this section and cannot be configured; remove it from group_permissions.", name))
 		}
@@ -214,11 +251,45 @@ func diffPermissions(want, got []client.GroupPermission) []string {
 	return diffs
 }
 
+// checkGroupsExist fails when a group does not exist, or exists under a
+// different case. The server matches names case-insensitively but reports its
+// own spelling, so a differently cased key could never match the response.
+func (r *SectionPermissionsResource) checkGroupsExist(ctx context.Context, want []client.GroupPermission) error {
+	if len(want) == 0 {
+		return nil
+	}
+	groups, err := r.client.GroupList(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range want {
+		found := ""
+		for _, g := range groups {
+			if strings.EqualFold(g, w.Name) {
+				found = g
+				break
+			}
+		}
+		switch {
+		case found == "":
+			return fmt.Errorf("group %q does not exist on the server; nothing was changed", w.Name)
+		case found != w.Name:
+			return fmt.Errorf("group %q exists as %q; write the key exactly as the server has it; nothing was changed", w.Name, found)
+		}
+	}
+	return nil
+}
+
 // apply sends the planned permissions and verifies the server's answer.
 func (r *SectionPermissionsResource) apply(ctx context.Context, plan *SectionPermissionsResourceModel) error {
 	section := plan.Section.ValueString()
 	want, err := r.wanted(ctx, section, plan.GroupPermissions)
 	if err != nil {
+		return err
+	}
+	// The server replaces the whole table before it drops unknown names, so
+	// every name is checked against the group list first.
+	if err := r.checkGroupsExist(ctx, want); err != nil {
 		return err
 	}
 	got, err := r.client.PermissionsSetGroups(ctx, section, want)

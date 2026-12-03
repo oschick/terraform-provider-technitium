@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/darkhonor/terraform-provider-technitium/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
@@ -42,6 +43,15 @@ func TestAccSectionPermissionsResource_logsEveryone(t *testing.T) {
 			},
 			{
 				Config: testAccSectionPermissionsLogsConfig(`{
+    Everyone = { can_view = false, can_modify = false, can_delete = false }
+  }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(res, "group_permissions.Everyone.can_view", "false"),
+					checkNonAdminLogsRead(false),
+				),
+			},
+			{
+				Config: testAccSectionPermissionsLogsConfig(`{
     Everyone = { can_view = true, can_modify = false, can_delete = false }
   }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -61,7 +71,7 @@ func TestAccSectionPermissionsResource_logsEveryone(t *testing.T) {
 	})
 }
 
-// An unknown group name is dropped by the server without an error; the
+// An unknown group name is does not exist on the server without an error; the
 // resource must turn that into a failure.
 func TestAccSectionPermissionsResource_unknownGroupFails(t *testing.T) {
 	resource.Test(t, resource.TestCase{
@@ -76,7 +86,7 @@ resource "technitium_section_permissions" "logs" {
   }
 }
 `,
-				ExpectError: regexp.MustCompile(`dropped by the server`),
+				ExpectError: regexp.MustCompile(`does not exist on the server`),
 			},
 		},
 	})
@@ -198,4 +208,34 @@ func checkLogsEveryoneStillViews(_ *terraform.State) error {
 		}
 	}
 	return fmt.Errorf("Everyone lost view on Logs after destroy; permissions: %+v", perms)
+}
+
+// A typo must fail before any write: the server replaces the whole table
+// first and only then drops the names it does not know.
+func TestSectionPermissions_UnknownOrMiscasedGroupMakesNoSetCall(t *testing.T) {
+	for name, key := range map[string]string{"unknown": "no-such-group", "miscased": "everyone"} {
+		t.Run(name, func(t *testing.T) {
+			var setCalls int
+			r := &SectionPermissionsResource{client: newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/api/admin/groups/list":
+					_, _ = fmt.Fprint(w, `{"status":"ok","response":{"groups":[{"name":"Administrators"},{"name":"Everyone"}]}}`)
+				case "/api/admin/permissions/set":
+					setCalls++
+					_, _ = fmt.Fprint(w, `{"status":"ok","response":{"groupPermissions":[]}}`)
+				}
+			}))}
+			perms, err := permissionsToMap([]client.GroupPermission{{Name: key, CanView: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := &SectionPermissionsResourceModel{Section: types.StringValue("Zones"), GroupPermissions: perms}
+			if err := r.apply(context.Background(), plan); err == nil {
+				t.Fatal("want an error for a group the server does not have under that exact name")
+			}
+			if setCalls != 0 {
+				t.Fatalf("Set was called %d times, want 0", setCalls)
+			}
+		})
+	}
 }

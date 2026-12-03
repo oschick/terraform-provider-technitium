@@ -33,7 +33,7 @@ resource "technitium_section_permissions" "logs" {
 ### Required
 
 - `group_permissions` (Attributes Map) Permissions keyed by group name. The group must already exist: the server drops unknown group names silently, which this resource reports as an error. An empty map removes all non-forced groups from the section. (see [below for nested schema](#nestedatt--group_permissions))
-- `section` (String) The permission section name as the server spells it, e.g. Dashboard, Zones, Cache, Allowed, Blocked, Apps, DnsClient, Settings, DhcpServer, Administration or Logs. The server validates the name.
+- `section` (String) The permission section name as the server spells it, e.g. Dashboard, Zones, Cache, Allowed, Blocked, Apps, DnsClient, Settings, DhcpServer, Administration or Logs. Must be one of these names, case-sensitive.
 
 ### Read-Only
 
