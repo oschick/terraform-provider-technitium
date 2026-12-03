@@ -115,12 +115,16 @@ func (r *ZoneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Default:     booldefault.StaticBool(true),
 			},
 			"notify": schema.ListAttribute{
-				Description: "List of IP addresses to notify on zone changes. Maps to STIG BIND-9X-001390 (SC-20).",
+				Description: "List of IP addresses to notify on zone changes. Maps to STIG BIND-9X-001390 (SC-20). " +
+					"For Forwarder zones an empty list cannot express \"none\": it maps to ZoneNameServers, which the server rejects for Forwarder zones. " +
+					"Omit the attribute instead; the server default for a Forwarder zone is no notify.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
 			"allow_transfer": schema.ListAttribute{
-				Description: "List of IP addresses allowed to perform zone transfers. Maps to STIG BIND-9X-001010 (AC-10).",
+				Description: "List of IP addresses allowed to perform zone transfers. Maps to STIG BIND-9X-001010 (AC-10). " +
+					"For Forwarder zones an empty list cannot express \"none\": it maps to AllowOnlyZoneNameServers, which the server rejects for Forwarder zones. " +
+					"Omit the attribute instead; the server default for a Forwarder zone is no transfer.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},

@@ -67,6 +67,9 @@ type ServerSettingsResourceModel struct {
 	UdpPayloadSize               types.Int64  `tfsdk:"udp_payload_size"`
 	CacheMinimumRecordTtl        types.Int64  `tfsdk:"cache_minimum_record_ttl"`
 	CacheMaximumRecordTtl        types.Int64  `tfsdk:"cache_maximum_record_ttl"`
+	CacheMaximumEntries          types.Int64  `tfsdk:"cache_maximum_entries"`
+	MaxStatFileDays              types.Int64  `tfsdk:"max_stat_file_days"`
+	DnsAppsEnableAutoUpdate      types.Bool   `tfsdk:"dns_apps_enable_automatic_update"`
 	WebServiceLocalAddresses     types.List   `tfsdk:"web_service_local_addresses"`
 	WebServiceHttpPort           types.Int64  `tfsdk:"web_service_http_port"`
 	WebServiceEnableTls          types.Bool   `tfsdk:"web_service_enable_tls"`
@@ -251,6 +254,21 @@ func (r *ServerSettingsResource) Schema(_ context.Context, _ resource.SchemaRequ
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(604800),
+			},
+			"cache_maximum_entries": schema.Int64Attribute{
+				Description: "Maximum number of entries in the DNS cache. Node-local: not replicated across a cluster. " +
+					"Left unmanaged when not set.",
+				Optional: true,
+			},
+			"max_stat_file_days": schema.Int64Attribute{
+				Description: "Maximum days to retain dashboard statistics files. Node-local: not replicated across a cluster. " +
+					"Left unmanaged when not set.",
+				Optional: true,
+			},
+			"dns_apps_enable_automatic_update": schema.BoolAttribute{
+				Description: "Automatically update installed DNS apps. Replicated across a cluster, so set it on the primary node. " +
+					"Left unmanaged when not set.",
+				Optional: true,
 			},
 			"web_service_local_addresses": schema.ListAttribute{
 				Description: "Local addresses the web service listens on.",
@@ -452,6 +470,9 @@ func (r *ServerSettingsResource) buildParams(ctx context.Context, model *ServerS
 	setInt(params, "udpPayloadSize", model.UdpPayloadSize)
 	setInt(params, "cacheMinimumRecordTtl", model.CacheMinimumRecordTtl)
 	setInt(params, "cacheMaximumRecordTtl", model.CacheMaximumRecordTtl)
+	setInt(params, "cacheMaximumEntries", model.CacheMaximumEntries)
+	setInt(params, "maxStatFileDays", model.MaxStatFileDays)
+	setBool(params, "dnsAppsEnableAutomaticUpdate", model.DnsAppsEnableAutoUpdate)
 	setStringList(ctx, params, "webServiceLocalAddresses", model.WebServiceLocalAddresses)
 	setInt(params, "webServiceHttpPort", model.WebServiceHttpPort)
 	setBool(params, "webServiceEnableTls", model.WebServiceEnableTls)
@@ -495,6 +516,17 @@ func (r *ServerSettingsResource) readState(ctx context.Context, model *ServerSet
 	model.UdpPayloadSize = types.Int64Value(int64(settings.UdpPayloadSize))
 	model.CacheMinimumRecordTtl = types.Int64Value(int64(settings.CacheMinimumRecordTtl))
 	model.CacheMaximumRecordTtl = types.Int64Value(int64(settings.CacheMaximumRecordTtl))
+
+	// Optional-only settings: refresh only when managed so unmanaged ones stay null.
+	if !model.CacheMaximumEntries.IsNull() {
+		model.CacheMaximumEntries = types.Int64Value(settings.CacheMaximumEntries)
+	}
+	if !model.MaxStatFileDays.IsNull() {
+		model.MaxStatFileDays = types.Int64Value(int64(settings.MaxStatFileDays))
+	}
+	if !model.DnsAppsEnableAutoUpdate.IsNull() {
+		model.DnsAppsEnableAutoUpdate = types.BoolValue(settings.DnsAppsEnableAutomaticUpdate)
+	}
 
 	// Web service settings: only refresh managed (non-null) attributes so
 	// unmanaged ones stay null. The certificate password is write-only.

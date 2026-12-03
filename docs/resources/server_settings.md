@@ -163,6 +163,12 @@ resource "technitium_server_settings" "forwarding" {
 
 * `cache_maximum_record_ttl` - (Optional, Integer) Maximum TTL for cached records in seconds. Default: `604800`.
 
+* `cache_maximum_entries` - (Optional, Integer) Maximum number of entries in the DNS cache. Node-local: not replicated across a cluster. Left unmanaged when not set.
+
+* `max_stat_file_days` - (Optional, Integer) Maximum days to retain dashboard statistics files. Node-local: not replicated across a cluster. Left unmanaged when not set.
+
+* `dns_apps_enable_automatic_update` - (Optional, Boolean) Automatically update installed DNS apps. Replicated across a cluster, so set it on the primary node. Left unmanaged when not set.
+
 ## Attributes Reference
 
 In addition to the arguments above, the following computed attributes are exported:

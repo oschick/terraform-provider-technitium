@@ -224,9 +224,9 @@ resource "technitium_zone" "going_insecure" {
 
 * `soa_serial_date_scheme` - (Optional, Boolean) Use the date-based SOA serial scheme (`YYYYMMDDnn`). Default: `true`. Read from the zone's SOA record, so a change made outside Terraform shows as drift. Applies to `Primary` and `Forwarder` zones; changing it updates the SOA record and increments the serial. On `Secondary` and `Stub` zones the SOA comes from the primary and the value has no effect.
 
-* `notify` - (Optional, List of String) IP addresses to notify on zone changes.
+* `notify` - (Optional, List of String) IP addresses to notify on zone changes. For Forwarder zones, an empty list cannot express "none": it maps to `ZoneNameServers`, which the server rejects for Forwarder zones. Omit the attribute instead; the server default for a Forwarder zone is no notify.
 
-* `allow_transfer` - (Optional, List of String) IP addresses allowed to perform zone transfers.
+* `allow_transfer` - (Optional, List of String) IP addresses allowed to perform zone transfers. For Forwarder zones, an empty list cannot express "none": it maps to `AllowOnlyZoneNameServers`, which the server rejects for Forwarder zones. Omit the attribute instead; the server default for a Forwarder zone is no transfer.
 
 * `zone_transfer_tsig_key_names` - (Optional, List of String) TSIG key names authorized to perform zone transfers. Only valid for `Primary`, `Secondary`, `Forwarder`, and `Catalog` zones.
 

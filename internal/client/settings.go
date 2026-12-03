@@ -57,6 +57,9 @@ type ServerSettings struct {
 	UdpPayloadSize               int       `json:"udpPayloadSize"`
 	CacheMinimumRecordTtl        int       `json:"cacheMinimumRecordTtl"`
 	CacheMaximumRecordTtl        int       `json:"cacheMaximumRecordTtl"`
+	CacheMaximumEntries          int64     `json:"cacheMaximumEntries"`
+	MaxStatFileDays              int       `json:"maxStatFileDays"`
+	DnsAppsEnableAutomaticUpdate bool      `json:"dnsAppsEnableAutomaticUpdate"`
 	TsigKeys                     []TSIGKey `json:"tsigKeys"`
 
 	// Web service settings

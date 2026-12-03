@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
 func TestAccServerSettingsResource_STIGDefaults(t *testing.T) {
@@ -107,6 +108,34 @@ func testAccServerSettingsDataSource() string {
 	return testAccProviderHCL() + `
 data "technitium_server_settings" "current" {}
 `
+}
+
+func TestAccServerSettingsResource_cacheStatsApps(t *testing.T) {
+	cfg := testAccProviderHCL() + `resource "technitium_server_settings" "main" {
+  cache_maximum_entries            = 100000
+  max_stat_file_days               = 365
+  dns_apps_enable_automatic_update = false
+}
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("technitium_server_settings.main", "cache_maximum_entries", "100000"),
+					resource.TestCheckResourceAttr("technitium_server_settings.main", "max_stat_file_days", "365"),
+					resource.TestCheckResourceAttr("technitium_server_settings.main", "dns_apps_enable_automatic_update", "false"),
+				),
+			},
+			{
+				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
 }
 
 func TestAccServerSettingsResource_BlockingConfig(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -296,4 +297,53 @@ func listStrings(t *testing.T, l types.List) []string {
 		t.Fatal(d)
 	}
 	return out
+}
+
+func TestServerSettings_OptionalCacheStatsAppsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	var sent url.Values
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/settings/set", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		sent = r.Form
+		_, _ = fmt.Fprint(w, `{"status":"ok","response":{}}`)
+	})
+	mux.HandleFunc("/api/settings/get", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"status":"ok","response":{"cacheMaximumEntries":100000,"maxStatFileDays":365,"dnsAppsEnableAutomaticUpdate":false}}`)
+	})
+	r := &ServerSettingsResource{client: newTestClient(t, mux)}
+
+	m := settingsModel(types.ListNull(types.StringType), types.StringNull())
+	m.CacheMaximumEntries = types.Int64Value(100000)
+	m.MaxStatFileDays = types.Int64Value(365)
+	m.DnsAppsEnableAutoUpdate = types.BoolValue(false)
+	if err := r.client.SettingsSet(ctx, r.buildParams(ctx, &m)); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"cacheMaximumEntries": "100000", "maxStatFileDays": "365", "dnsAppsEnableAutomaticUpdate": "false"} {
+		if got := sent.Get(k); got != want {
+			t.Errorf("sent %s = %q, want %q", k, got, want)
+		}
+	}
+	if err := r.readState(ctx, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.CacheMaximumEntries.ValueInt64() != 100000 || m.MaxStatFileDays.ValueInt64() != 365 ||
+		m.DnsAppsEnableAutoUpdate.IsNull() || m.DnsAppsEnableAutoUpdate.ValueBool() {
+		t.Errorf("read back = %v %v %v", m.CacheMaximumEntries, m.MaxStatFileDays, m.DnsAppsEnableAutoUpdate)
+	}
+
+	unmanaged := settingsModel(types.ListNull(types.StringType), types.StringNull())
+	params := r.buildParams(ctx, &unmanaged)
+	for _, k := range []string{"cacheMaximumEntries", "maxStatFileDays", "dnsAppsEnableAutomaticUpdate"} {
+		if _, ok := params[k]; ok {
+			t.Errorf("unmanaged setting %s was sent", k)
+		}
+	}
+	if err := r.readState(ctx, &unmanaged); err != nil {
+		t.Fatal(err)
+	}
+	if !unmanaged.CacheMaximumEntries.IsNull() || !unmanaged.MaxStatFileDays.IsNull() || !unmanaged.DnsAppsEnableAutoUpdate.IsNull() {
+		t.Error("unmanaged settings were populated on read")
+	}
 }
