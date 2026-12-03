@@ -441,6 +441,7 @@ func (p *TechnitiumProvider) Resources(_ context.Context) []func() resource.Reso
 		NewClusterSecondaryResource,
 		NewUserResource,
 		NewAPITokenResource,
+		NewSectionPermissionsResource,
 		NewDHCPScopeResource,
 		NewDHCPReservedLeaseResource,
 	}
