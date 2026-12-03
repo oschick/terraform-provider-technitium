@@ -309,7 +309,7 @@ func TestServerSettings_OptionalCacheStatsAppsRoundTrip(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"status":"ok","response":{}}`)
 	})
 	mux.HandleFunc("/api/settings/get", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"status":"ok","response":{"cacheMaximumEntries":100000,"maxStatFileDays":365,"dnsAppsEnableAutomaticUpdate":false}}`)
+		_, _ = fmt.Fprint(w, `{"status":"ok","response":{"cacheMaximumEntries":100000,"maxStatFileDays":30,"dnsAppsEnableAutomaticUpdate":false}}`)
 	})
 	r := &ServerSettingsResource{client: newTestClient(t, mux)}
 
@@ -328,9 +328,9 @@ func TestServerSettings_OptionalCacheStatsAppsRoundTrip(t *testing.T) {
 	if err := r.readState(ctx, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.CacheMaximumEntries.ValueInt64() != 100000 || m.MaxStatFileDays.ValueInt64() != 365 ||
+	if m.CacheMaximumEntries.ValueInt64() != 100000 || m.MaxStatFileDays.ValueInt64() != 30 ||
 		m.DnsAppsEnableAutoUpdate.IsNull() || m.DnsAppsEnableAutoUpdate.ValueBool() {
-		t.Errorf("read back = %v %v %v", m.CacheMaximumEntries, m.MaxStatFileDays, m.DnsAppsEnableAutoUpdate)
+		t.Errorf("read back = %v %v %v, want 100000, live-drifted 30, false", m.CacheMaximumEntries, m.MaxStatFileDays, m.DnsAppsEnableAutoUpdate)
 	}
 
 	unmanaged := settingsModel(types.ListNull(types.StringType), types.StringNull())

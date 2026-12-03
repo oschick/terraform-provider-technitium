@@ -112,8 +112,8 @@ data "technitium_server_settings" "current" {}
 
 func TestAccServerSettingsResource_cacheStatsApps(t *testing.T) {
 	cfg := testAccProviderHCL() + `resource "technitium_server_settings" "main" {
-  cache_maximum_entries            = 100000
-  max_stat_file_days               = 365
+  cache_maximum_entries            = 50000
+  max_stat_file_days               = 90
   dns_apps_enable_automatic_update = false
 }
 `
@@ -123,8 +123,8 @@ func TestAccServerSettingsResource_cacheStatsApps(t *testing.T) {
 			{
 				Config: cfg,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("technitium_server_settings.main", "cache_maximum_entries", "100000"),
-					resource.TestCheckResourceAttr("technitium_server_settings.main", "max_stat_file_days", "365"),
+					resource.TestCheckResourceAttr("technitium_server_settings.main", "cache_maximum_entries", "50000"),
+					resource.TestCheckResourceAttr("technitium_server_settings.main", "max_stat_file_days", "90"),
 					resource.TestCheckResourceAttr("technitium_server_settings.main", "dns_apps_enable_automatic_update", "false"),
 				),
 			},
