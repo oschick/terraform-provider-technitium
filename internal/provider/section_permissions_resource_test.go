@@ -71,7 +71,7 @@ func TestAccSectionPermissionsResource_logsEveryone(t *testing.T) {
 	})
 }
 
-// An unknown group name is does not exist on the server without an error; the
+// An unknown group name does not exist on the server, yet the server reports no error; the
 // resource must turn that into a failure.
 func TestAccSectionPermissionsResource_unknownGroupFails(t *testing.T) {
 	resource.Test(t, resource.TestCase{
