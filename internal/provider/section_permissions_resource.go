@@ -262,6 +262,8 @@ func (r *SectionPermissionsResource) checkGroupsExist(ctx context.Context, want 
 	if err != nil {
 		return err
 	}
+	// groups/list leaves out the built-in Everyone group (it is always there).
+	groups = append(groups, "Everyone")
 	for _, w := range want {
 		found := ""
 		for _, g := range groups {

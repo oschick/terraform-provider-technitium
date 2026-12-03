@@ -219,7 +219,7 @@ func TestSectionPermissions_UnknownOrMiscasedGroupMakesNoSetCall(t *testing.T) {
 			r := &SectionPermissionsResource{client: newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.URL.Path {
 				case "/api/admin/groups/list":
-					_, _ = fmt.Fprint(w, `{"status":"ok","response":{"groups":[{"name":"Administrators"},{"name":"Everyone"}]}}`)
+					_, _ = fmt.Fprint(w, `{"status":"ok","response":{"groups":[{"name":"Administrators"}]}}`)
 				case "/api/admin/permissions/set":
 					setCalls++
 					_, _ = fmt.Fprint(w, `{"status":"ok","response":{"groupPermissions":[]}}`)
