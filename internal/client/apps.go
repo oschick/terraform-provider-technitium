@@ -80,12 +80,25 @@ func (c *Client) AppUninstall(ctx context.Context, name string) error {
 	return nil
 }
 
-// appUpload sends archive as the multipart "file" part, with the name in the
-// query string like the Technitium web console. The legacy token mode would
-// have to put the token in the URL, so it is refused.
-func (c *Client) appUpload(ctx context.Context, path, name string, archive []byte) error {
+// appUploadTimeout bounds one archive upload; the client's default timeout is
+// sized for small API calls.
+const appUploadTimeout = 5 * time.Minute
+
+// CheckAppUpload reports an error when this client cannot upload a DNS App.
+// The legacy token mode would have to put the token in the URL, so it is
+// refused. Callers check it before downloading anything.
+func (c *Client) CheckAppUpload() error {
 	if c.legacyTokenAuth {
 		return errors.New("DNS App upload is not supported with legacy_token_auth")
+	}
+	return nil
+}
+
+// appUpload sends archive as the multipart "file" part, with the name in the
+// query string like the Technitium web console.
+func (c *Client) appUpload(ctx context.Context, path, name string, archive []byte) error {
+	if err := c.CheckAppUpload(); err != nil {
+		return err
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -110,7 +123,9 @@ func (c *Client) appUpload(ctx context.Context, path, name string, archive []byt
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.httpClient.Do(req)
+	upload := *c.httpClient // same transport and redirect policy, longer timeout
+	upload.Timeout = appUploadTimeout
+	resp, err := upload.Do(req)
 	if err != nil {
 		return redactTransportErr(path, err)
 	}

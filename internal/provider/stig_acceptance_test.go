@@ -250,7 +250,7 @@ func TestAccSTIG_Strict_HTTP_PlanFails(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccSTIGProviderConfigHTTP("strict", nil, "moderate") + `
+				Config: testAccSTIGProviderConfigHTTP(t, "strict", nil, "moderate") + `
 data "technitium_server_settings" "test" {}
 `,
 				ExpectError: regexp.MustCompile(`(?s)DNS-REQ-028.*SC-8`),
@@ -266,7 +266,7 @@ func TestAccSTIG_Warn_HTTP_PlanSucceeds(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccSTIGProviderConfigHTTP("warn", nil, "moderate") + `
+				Config: testAccSTIGProviderConfigHTTP(t, "warn", nil, "moderate") + `
 data "technitium_server_settings" "test" {}
 `,
 			},
@@ -281,7 +281,7 @@ func TestAccSTIG_Strict_SkipTLSVerify_PlanFails(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccSTIGProviderConfigSkipTLS("strict", nil, "moderate") + `
+				Config: testAccSTIGProviderConfigSkipTLS(t, "strict", nil, "moderate") + `
 data "technitium_server_settings" "test" {}
 `,
 				ExpectError: regexp.MustCompile(`(?s)DNS-REQ-028.*SC-8`),
@@ -297,7 +297,7 @@ func TestAccSTIG_Suppress_TLSReq_SkipVerify_Succeeds(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccSTIGProviderConfigSkipTLS("strict", []string{"DNS-REQ-028"}, "moderate") + `
+				Config: testAccSTIGProviderConfigSkipTLS(t, "strict", []string{"DNS-REQ-028"}, "moderate") + `
 data "technitium_server_settings" "test" {}
 `,
 			},
@@ -308,8 +308,8 @@ data "technitium_server_settings" "test" {}
 // testAccSTIGProviderConfigHTTP generates a provider config with an HTTP
 // server_url and the given STIG compliance settings. These tests assert on the
 // provider's HTTP-rejection behavior, so the URL always has the http scheme;
-// stigHTTPURL derives it from TECHNITIUM_SERVER_URL.
-func testAccSTIGProviderConfigHTTP(enforcement string, suppress []string, baseline string) string {
+// stigURL derives it from TECHNITIUM_SERVER_URL.
+func testAccSTIGProviderConfigHTTP(t *testing.T, enforcement string, suppress []string, baseline string) string {
 	return fmt.Sprintf(`
 provider "technitium" {
   server_url = %q
@@ -325,12 +325,12 @@ provider "technitium" {
     }
   }
 }
-`, stigHTTPURL(), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
+`, stigURL(t, "http"), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
 }
 
 // testAccSTIGProviderConfigSkipTLS generates a provider config with an HTTPS
 // server_url and skip_tls_verify = true and the given STIG compliance settings.
-// The URL always has the https scheme (stigHTTPSURL derives it from
+// The URL always has the https scheme (stigURL derives it from
 // TECHNITIUM_SERVER_URL) and skip_tls_verify is always true, because these
 // tests assert on the provider's skip_tls_verify-rejection behavior under
 // strict mode.
@@ -340,7 +340,7 @@ provider "technitium" {
 // to be live — they will fail under `make testacc-up` (HTTP-only) and pass
 // under `make testacc-up-tls`. Tests that expect a plan-time STIG rejection
 // never reach the network and work under either target.
-func testAccSTIGProviderConfigSkipTLS(enforcement string, suppress []string, baseline string) string {
+func testAccSTIGProviderConfigSkipTLS(t *testing.T, enforcement string, suppress []string, baseline string) string {
 	return fmt.Sprintf(`
 provider "technitium" {
   server_url      = %q
@@ -357,5 +357,5 @@ provider "technitium" {
     }
   }
 }
-`, stigHTTPSURL(), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
+`, stigURL(t, "https"), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
 }

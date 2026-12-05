@@ -36,8 +36,6 @@ func NewDNSAppResource() resource.Resource {
 // DNSAppResource installs one DNS App from a checksum-pinned archive.
 type DNSAppResource struct {
 	client *client.Client
-	// download is the HTTP client for the archive; nil means the default one.
-	download *http.Client
 }
 
 type DNSAppResourceModel struct {
@@ -59,8 +57,12 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"the install or update API; the server never fetches the archive itself, so the checksum always " +
 			"applies. Changing version updates the installed app in place; changing name replaces it. " +
 			"Destroying the resource uninstalls the app. The server does not report the archive's url or " +
-			"sha256, so after an import they come from the configuration; when the installed version " +
-			"already equals version, applying them changes nothing on the server.",
+			"sha256, so after an import they come from the configuration; the first apply after an import " +
+			"only records them and uploads nothing when the installed version already equals version. " +
+			"Later, a changed version or a changed sha256 uploads the archive again; a changed url alone " +
+			"does not. An app that is already installed is never taken over by create: import it " +
+			"(terraform import, or an import block with the app name as ID). legacy_token_auth is not " +
+			"supported for this resource.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The app name.",
@@ -115,6 +117,9 @@ func (r *DNSAppResource) Configure(_ context.Context, req resource.ConfigureRequ
 // uploads it (update when the app is installed, install otherwise). It
 // returns an error if the installed version afterwards differs from version.
 func applyDNSApp(ctx context.Context, c *client.Client, hc *http.Client, m DNSAppResourceModel, update bool) error {
+	if err := c.CheckAppUpload(); err != nil {
+		return err
+	}
 	archive, err := client.DownloadAppArchive(ctx, hc, m.URL.ValueString(), m.SHA256.ValueString())
 	if err != nil {
 		return err
@@ -133,7 +138,54 @@ func applyDNSApp(ctx context.Context, c *client.Client, hc *http.Client, m DNSAp
 		return fmt.Errorf("reading DNS App after upload: %w", err)
 	}
 	if app.Version != m.Version.ValueString() {
-		return fmt.Errorf("the archive installed version %q, not the configured %q", app.Version, m.Version.ValueString())
+		return fmt.Errorf("the archive installed version %q, but version is configured as %q: "+
+			"version must equal the server-reported string exactly (for example \"9.0\", not \"9\")",
+			app.Version, m.Version.ValueString())
+	}
+	return nil
+}
+
+// createDNSApp installs the app. An app that is already installed is never
+// taken over: adoption is by import only.
+func createDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan DNSAppResourceModel) error {
+	name := plan.Name.ValueString()
+	if err := c.CheckAppUpload(); err != nil {
+		return err
+	}
+	_, err := c.AppGet(ctx, name)
+	if err == nil {
+		return fmt.Errorf("DNS App %q is already installed; import it instead (terraform import / an import block with the app name as ID)", name)
+	}
+	if !errors.Is(err, client.ErrAppNotFound) {
+		return fmt.Errorf("reading DNS App before install: %w", err)
+	}
+	return applyDNSApp(ctx, c, hc, plan, false)
+}
+
+// updateDNSApp uploads the archive when the installed version differs from the
+// planned one, or when the prior state's sha256 is set and differs from the
+// planned one. A null prior sha256 (right after an import) and a changed url
+// alone upload nothing: the first apply after an import only records url and sha256.
+func updateDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan, prior DNSAppResourceModel) error {
+	app, err := c.AppGet(ctx, plan.Name.ValueString())
+	if err != nil && !errors.Is(err, client.ErrAppNotFound) {
+		return fmt.Errorf("reading DNS App before update: %w", err)
+	}
+	installed := err == nil
+	changedPin := !prior.SHA256.IsNull() && !strings.EqualFold(prior.SHA256.ValueString(), plan.SHA256.ValueString())
+	if installed && app.Version == plan.Version.ValueString() && !changedPin {
+		return nil
+	}
+	return applyDNSApp(ctx, c, hc, plan, installed)
+}
+
+// deleteDNSApp uninstalls the app; one that is already gone counts as done.
+func deleteDNSApp(ctx context.Context, c *client.Client, name string) error {
+	if err := c.AppUninstall(ctx, name); err != nil {
+		if _, getErr := c.AppGet(ctx, name); errors.Is(getErr, client.ErrAppNotFound) {
+			return nil
+		}
+		return err
 	}
 	return nil
 }
@@ -144,14 +196,7 @@ func (r *DNSAppResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// An app that is already installed is updated, so applying an app the
-	// server got from elsewhere does not fail; the sha256 still gates the upload.
-	_, err := r.client.AppGet(ctx, plan.Name.ValueString())
-	if err != nil && !errors.Is(err, client.ErrAppNotFound) {
-		resp.Diagnostics.AddError("Error reading DNS App before install", err.Error())
-		return
-	}
-	if err := applyDNSApp(ctx, r.client, r.download, plan, err == nil); err != nil {
+	if err := createDNSApp(ctx, r.client, nil, plan); err != nil {
 		resp.Diagnostics.AddError("Error installing DNS App", err.Error())
 		return
 	}
@@ -180,23 +225,15 @@ func (r *DNSAppResource) Read(ctx context.Context, req resource.ReadRequest, res
 }
 
 func (r *DNSAppResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan DNSAppResourceModel
+	var plan, prior DNSAppResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	app, err := r.client.AppGet(ctx, plan.Name.ValueString())
-	if err != nil && !errors.Is(err, client.ErrAppNotFound) {
-		resp.Diagnostics.AddError("Error reading DNS App before update", err.Error())
+	if err := updateDNSApp(ctx, r.client, nil, plan, prior); err != nil {
+		resp.Diagnostics.AddError("Error updating DNS App", err.Error())
 		return
-	}
-	// The installed version already matches (adoption after an import, or a
-	// changed url or sha256 alone): record the values, change nothing on the server.
-	if err != nil || app.Version != plan.Version.ValueString() {
-		if err := applyDNSApp(ctx, r.client, r.download, plan, err == nil); err != nil {
-			resp.Diagnostics.AddError("Error updating DNS App", err.Error())
-			return
-		}
 	}
 	plan.ID = plan.Name
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -208,10 +245,7 @@ func (r *DNSAppResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.AppUninstall(ctx, state.Name.ValueString()); err != nil {
-		if _, getErr := r.client.AppGet(ctx, state.Name.ValueString()); errors.Is(getErr, client.ErrAppNotFound) {
-			return
-		}
+	if err := deleteDNSApp(ctx, r.client, state.Name.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Error uninstalling DNS App", err.Error())
 	}
 }

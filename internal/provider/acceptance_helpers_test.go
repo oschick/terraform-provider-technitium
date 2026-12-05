@@ -4,6 +4,8 @@
 package provider
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -59,43 +61,59 @@ func skipUnlessAcceptance(t *testing.T) {
 	}
 }
 
-// stigHTTPURL is the plain-HTTP endpoint for the STIG transport tests, derived
-// from TECHNITIUM_SERVER_URL. An http server URL is used as is. For an https
-// one, the same host on Technitium's default HTTP port 5380 is used, which the
-// compose test container publishes; set TECHNITIUM_SERVER_HTTP_URL when the
-// server's HTTP API listens elsewhere.
-func stigHTTPURL() string {
-	base, host := stigServerURL()
-	if base.Scheme == "http" {
-		return base.String()
-	}
-	if v := os.Getenv("TECHNITIUM_SERVER_HTTP_URL"); v != "" {
-		return v
-	}
-	return "http://" + net.JoinHostPort(host, "5380")
-}
+// errSTIGSkip means the STIG transport URL cannot be derived safely.
+var errSTIGSkip = errors.New("cannot derive the endpoint")
 
-// stigHTTPSURL is the HTTPS endpoint for the STIG transport tests, derived
-// from TECHNITIUM_SERVER_URL. An https server URL is used as is; for an http
-// one, the same host on port 5443 is used, which the TLS compose overlay
-// publishes.
-func stigHTTPSURL() string {
-	base, host := stigServerURL()
-	if base.Scheme == "https" {
-		return base.String()
+// stigURLFor returns the endpoint with the wanted scheme ("http" or "https")
+// for the STIG transport tests. override is the explicit URL for that scheme.
+//
+//   - An override must have the wanted scheme and a host, else it is rejected.
+//   - Without one, serverURL (default: the compose endpoint) is used as is when
+//     it already has the scheme.
+//   - Otherwise the other scheme's endpoint is derived on the same host and
+//     Technitium's compose port (5380 or 5443), but only for a loopback host:
+//     the API token must not go to a guessed port on a remote host. For any
+//     other host it returns errSTIGSkip.
+func stigURLFor(scheme, serverURL, override string) (string, error) {
+	if override != "" {
+		u, err := url.Parse(override)
+		if err != nil || !strings.EqualFold(u.Scheme, scheme) || u.Hostname() == "" {
+			return "", fmt.Errorf("the %s override must be a %s:// URL with a host", scheme, scheme)
+		}
+		return override, nil
 	}
-	return "https://" + net.JoinHostPort(host, "5443")
-}
-
-func stigServerURL() (*url.URL, string) {
-	raw := os.Getenv("TECHNITIUM_SERVER_URL")
-	if raw == "" {
-		raw = defaultAcceptanceHost
+	if serverURL == "" {
+		serverURL = defaultAcceptanceHost
 	}
-	u, err := url.Parse(raw)
+	u, err := url.Parse(serverURL)
 	if err != nil || u.Hostname() == "" {
-		u, _ = url.Parse(defaultAcceptanceHost)
+		return "", fmt.Errorf("TECHNITIUM_SERVER_URL is not a URL with a host")
 	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	return u, u.Hostname()
+	if strings.EqualFold(u.Scheme, scheme) {
+		return u.String(), nil
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); !(strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())) {
+		return "", errSTIGSkip
+	}
+	port := "5380"
+	if scheme == "https" {
+		port = "5443"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), nil
+}
+
+// stigURL resolves the STIG transport endpoint for the test, skipping when it
+// cannot be derived and failing on a bad override.
+func stigURL(t *testing.T, scheme string) string {
+	t.Helper()
+	override := os.Getenv("TECHNITIUM_SERVER_" + strings.ToUpper(scheme) + "_URL")
+	got, err := stigURLFor(scheme, os.Getenv("TECHNITIUM_SERVER_URL"), override)
+	if errors.Is(err, errSTIGSkip) {
+		t.Skipf("TECHNITIUM_SERVER_URL is not a loopback address: set TECHNITIUM_SERVER_%s_URL to the server's %s endpoint", strings.ToUpper(scheme), scheme)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
