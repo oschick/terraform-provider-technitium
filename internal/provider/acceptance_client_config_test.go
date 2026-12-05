@@ -58,3 +58,26 @@ func TestAcceptanceClientConfig_CarriesAPIToken(t *testing.T) {
 		t.Errorf("Token = %q, want %q", got, want)
 	}
 }
+
+func TestSTIGURLs_DeriveFromServerURL(t *testing.T) {
+	t.Setenv("TECHNITIUM_SERVER_HTTP_URL", "")
+	cases := []struct{ env, wantHTTP, wantHTTPS string }{
+		{"", "http://127.0.0.1:5380", "https://127.0.0.1:5443"},
+		{"http://10.0.0.5:15380", "http://10.0.0.5:15380", "https://10.0.0.5:5443"},
+		{"https://127.0.0.1:15443", "http://127.0.0.1:5380", "https://127.0.0.1:15443"},
+	}
+	for _, tc := range cases {
+		t.Setenv("TECHNITIUM_SERVER_URL", tc.env)
+		if got := stigHTTPURL(); got != tc.wantHTTP {
+			t.Errorf("env %q: stigHTTPURL() = %q, want %q", tc.env, got, tc.wantHTTP)
+		}
+		if got := stigHTTPSURL(); got != tc.wantHTTPS {
+			t.Errorf("env %q: stigHTTPSURL() = %q, want %q", tc.env, got, tc.wantHTTPS)
+		}
+	}
+	t.Setenv("TECHNITIUM_SERVER_URL", "https://127.0.0.1:15443")
+	t.Setenv("TECHNITIUM_SERVER_HTTP_URL", "http://127.0.0.1:15380")
+	if got := stigHTTPURL(); got != "http://127.0.0.1:15380" {
+		t.Errorf("override ignored: %q", got)
+	}
+}

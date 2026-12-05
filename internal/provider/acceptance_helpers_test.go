@@ -4,7 +4,10 @@
 package provider
 
 import (
+	"net"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/darkhonor/terraform-provider-technitium/internal/client"
@@ -54,4 +57,45 @@ func skipUnlessAcceptance(t *testing.T) {
 	if !shouldRunAcceptance() {
 		t.Skip("acceptance test: set TF_ACC=1 and run against a Technitium test server (see GNUmakefile testacc targets)")
 	}
+}
+
+// stigHTTPURL is the plain-HTTP endpoint for the STIG transport tests, derived
+// from TECHNITIUM_SERVER_URL. An http server URL is used as is. For an https
+// one, the same host on Technitium's default HTTP port 5380 is used, which the
+// compose test container publishes; set TECHNITIUM_SERVER_HTTP_URL when the
+// server's HTTP API listens elsewhere.
+func stigHTTPURL() string {
+	base, host := stigServerURL()
+	if base.Scheme == "http" {
+		return base.String()
+	}
+	if v := os.Getenv("TECHNITIUM_SERVER_HTTP_URL"); v != "" {
+		return v
+	}
+	return "http://" + net.JoinHostPort(host, "5380")
+}
+
+// stigHTTPSURL is the HTTPS endpoint for the STIG transport tests, derived
+// from TECHNITIUM_SERVER_URL. An https server URL is used as is; for an http
+// one, the same host on port 5443 is used, which the TLS compose overlay
+// publishes.
+func stigHTTPSURL() string {
+	base, host := stigServerURL()
+	if base.Scheme == "https" {
+		return base.String()
+	}
+	return "https://" + net.JoinHostPort(host, "5443")
+}
+
+func stigServerURL() (*url.URL, string) {
+	raw := os.Getenv("TECHNITIUM_SERVER_URL")
+	if raw == "" {
+		raw = defaultAcceptanceHost
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		u, _ = url.Parse(defaultAcceptanceHost)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	return u, u.Hostname()
 }

@@ -306,13 +306,13 @@ data "technitium_server_settings" "test" {}
 }
 
 // testAccSTIGProviderConfigHTTP generates a provider config with an HTTP
-// server_url and the given STIG compliance settings. The HTTP URL is hardcoded
-// because these tests assert on the provider's HTTP-rejection behavior and
-// must NOT pick up the TLS overrides used by `make testacc-up-tls`.
+// server_url and the given STIG compliance settings. These tests assert on the
+// provider's HTTP-rejection behavior, so the URL always has the http scheme;
+// stigHTTPURL derives it from TECHNITIUM_SERVER_URL.
 func testAccSTIGProviderConfigHTTP(enforcement string, suppress []string, baseline string) string {
 	return fmt.Sprintf(`
 provider "technitium" {
-  server_url = "http://localhost:5380"
+  server_url = %q
   api_token  = %q
 
   stig_compliance {
@@ -325,13 +325,15 @@ provider "technitium" {
     }
   }
 }
-`, testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
+`, stigHTTPURL(), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
 }
 
 // testAccSTIGProviderConfigSkipTLS generates a provider config with an HTTPS
 // server_url and skip_tls_verify = true and the given STIG compliance settings.
-// The URL and skip_tls_verify are hardcoded because these tests assert on the
-// provider's skip_tls_verify-rejection behavior under strict mode.
+// The URL always has the https scheme (stigHTTPSURL derives it from
+// TECHNITIUM_SERVER_URL) and skip_tls_verify is always true, because these
+// tests assert on the provider's skip_tls_verify-rejection behavior under
+// strict mode.
 //
 // Tests using this helper that proceed past plan-time STIG validation (i.e.
 // the suppress variants) require the HTTPS port from the TLS test container
@@ -341,7 +343,7 @@ provider "technitium" {
 func testAccSTIGProviderConfigSkipTLS(enforcement string, suppress []string, baseline string) string {
 	return fmt.Sprintf(`
 provider "technitium" {
-  server_url      = "https://127.0.0.1:5443"
+  server_url      = %q
   api_token       = %q
   skip_tls_verify = true
 
@@ -355,5 +357,5 @@ provider "technitium" {
     }
   }
 }
-`, testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
+`, stigHTTPSURL(), testAccAPIToken(), enforcement, formatSuppressList(suppress), baseline)
 }
