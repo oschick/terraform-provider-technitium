@@ -93,7 +93,7 @@ func stigURLFor(scheme, serverURL, override string) (string, error) {
 		return u.String(), nil
 	}
 	host := u.Hostname()
-	if ip := net.ParseIP(host); !(strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())) {
+	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
 		return "", errSTIGSkip
 	}
 	port := "5380"
