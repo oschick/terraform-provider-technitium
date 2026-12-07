@@ -20,7 +20,9 @@ resource "technitium_dns_app" "query_logs" {
   url     = "https://download.technitium.com/dns/apps/QueryLogsSqliteApp-v9.zip"
   sha256  = "c499ee2b30f91c81de5bc6a4e954f41baff11e744483c41c8adcefbea8a4799e"
 
-  # Optional: the app's whole config, replacing what the server holds.
+  # Optional: the app's FULL config. It replaces everything the server holds, so a partial
+  # config resets every other setting to the app's defaults. Pass a config that contains
+  # credentials from a sensitive variable.
   config = jsonencode({
     useInMemoryDb = true
   })
@@ -42,7 +44,7 @@ resource "technitium_dns_app" "query_logs" {
 
 ### Optional
 
-- `config` (String) The app's full config text, usually JSON (use jsonencode). Replaces the whole config on the server; nothing is merged. It is applied after every install or update, because a re-installed app may reset it. Technitium may reformat JSON; values that parse as equal JSON cause no difference. When unset, the config is unmanaged: it is neither read nor written. An import leaves it unset until the configuration sets it. The attribute is not marked sensitive, so plans show it; an app config that holds credentials must come from a sensitive variable, which Terraform then hides.
+- `config` (String) The app's FULL config text, usually JSON (use jsonencode). Replaces the whole config on the server; nothing is merged, so a partial config drops every other setting back to the app's built-in defaults. It is applied after every install or archive upload (a re-installed app may reset it) and whenever it changes. Technitium may reformat JSON; values that parse as equal JSON cause no difference. When unset, the config is unmanaged: it is neither read nor written. An import leaves it unset until the configuration sets it. The attribute is not marked sensitive, so plans show it; an app config that holds credentials must come from a sensitive variable, which Terraform then hides.
 
 ### Read-Only
 

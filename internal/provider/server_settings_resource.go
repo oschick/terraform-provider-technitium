@@ -276,8 +276,9 @@ func (r *ServerSettingsResource) Schema(_ context.Context, _ resource.SchemaRequ
 				ElementType: types.StringType,
 			},
 			"web_service_http_port": schema.Int64Attribute{
-				Description: "Web service HTTP port.",
-				Optional:    true,
+				Description: "Web service HTTP port. Changing the port the provider connects through takes two " +
+					"steps: apply the new port, then update server_url.",
+				Optional: true,
 			},
 			"web_service_enable_tls": schema.BoolAttribute{
 				Description: "Enable HTTPS for the web service. Required for cluster node-to-node " +
@@ -295,8 +296,9 @@ func (r *ServerSettingsResource) Schema(_ context.Context, _ resource.SchemaRequ
 				Optional:    true,
 			},
 			"web_service_tls_port": schema.Int64Attribute{
-				Description: "Web service HTTPS port.",
-				Optional:    true,
+				Description: "Web service HTTPS port. Changing the port the provider connects through takes two " +
+					"steps: apply the new port, then update server_url.",
+				Optional: true,
 			},
 			"web_service_tls_certificate_path": schema.StringAttribute{
 				Description: "Path (on the server) to a PKCS#12 (.pfx) certificate for the web service.",

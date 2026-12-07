@@ -175,7 +175,7 @@ func TestDNSApp_CreateOnInstalledAppFailsWithoutUpload(t *testing.T) {
 	var uploads atomic.Int32
 	c := fakeTechnitium(t, "2.0", &uploads)
 
-	err := createDNSApp(context.Background(), c, hc, appModel(url, sum))
+	_, err := createDNSApp(context.Background(), c, hc, appModel(url, sum))
 	if err == nil || !strings.Contains(err.Error(), "already installed") || !strings.Contains(err.Error(), "import") {
 		t.Fatalf("want an already-installed/import error, got %v", err)
 	}
@@ -189,7 +189,7 @@ func TestDNSApp_CreateInstallsMissingApp(t *testing.T) {
 	var uploads atomic.Int32
 	c := fakeTechnitium(t, "", &uploads)
 	// The fake keeps reporting no app, so the post-upload read fails; only the upload is checked.
-	err := createDNSApp(context.Background(), c, hc, appModel(url, sum))
+	_, err := createDNSApp(context.Background(), c, hc, appModel(url, sum))
 	if uploads.Load() != 1 {
 		t.Fatalf("want 1 upload, got %d (err %v)", uploads.Load(), err)
 	}
@@ -258,6 +258,8 @@ type fakeAppConfig struct {
 	gets    atomic.Int32
 	uploads atomic.Int32
 	lastSet string
+	missing bool // the app is not installed until an install upload
+	setFail bool // config/set answers with an error
 }
 
 func (f *fakeAppConfig) client(t *testing.T) *client.Client {
@@ -265,9 +267,14 @@ func (f *fakeAppConfig) client(t *testing.T) *client.Client {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/apps/list":
+			if f.missing {
+				_, _ = fmt.Fprint(w, `{"status":"ok","response":{"apps":[]}}`)
+				return
+			}
 			_, _ = fmt.Fprint(w, `{"status":"ok","response":{"apps":[{"name":"Demo App","version":"2.0"}]}}`)
 		case "/api/apps/install", "/api/apps/update":
 			f.uploads.Add(1)
+			f.missing = false
 			f.live = "" // an upload resets the config
 			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
 		case "/api/apps/config/get":
@@ -278,6 +285,10 @@ func (f *fakeAppConfig) client(t *testing.T) *client.Client {
 			_ = r.ParseForm()
 			if r.PostForm.Get("name") != "Demo App" {
 				http.Error(w, "bad name", http.StatusBadRequest)
+				return
+			}
+			if f.setFail {
+				_, _ = fmt.Fprint(w, `{"status":"error","errorMessage":"config rejected"}`)
 				return
 			}
 			f.sets.Add(1)
@@ -317,6 +328,7 @@ func TestDNSApp_ConfigWrittenAfterUploadEvenWhenUnchanged(t *testing.T) {
 	m.Config = types.StringValue(`{"useInMemoryDb":true}`)
 	// a changed pin forces an upload, which resets the config on the fake
 	prior := appModel(url, strings.Repeat("a", 64))
+	prior.Config = m.Config
 	if err := updateDNSApp(context.Background(), c, hc, m, prior); err != nil {
 		t.Fatal(err)
 	}
@@ -325,24 +337,72 @@ func TestDNSApp_ConfigWrittenAfterUploadEvenWhenUnchanged(t *testing.T) {
 	}
 }
 
-func TestDNSApp_ConfigSemanticallyEqualIsNotRewritten(t *testing.T) {
+func TestDNSApp_ConfigWrittenOnlyWhenPlanDiffersFromState(t *testing.T) {
 	url, sum, hc := archiveServer(t)
-	f := &fakeAppConfig{live: "{\n  \"b\": [1, 2],\n  \"a\": true\n}"}
+	f := &fakeAppConfig{}
 	c := f.client(t)
-	m := appModel(url, sum)
-	m.Config = types.StringValue(`{"a":true,"b":[1,2]}`)
-	if err := updateDNSApp(context.Background(), c, hc, m, m); err != nil {
+	prior := appModel(url, sum)
+	prior.Config = types.StringValue("{\n  \"b\": [1, 2],\n  \"a\": true\n}")
+	plan := prior
+	plan.Config = types.StringValue(`{"a":true,"b":[1,2]}`)
+	if err := updateDNSApp(context.Background(), c, hc, plan, prior); err != nil {
 		t.Fatal(err)
 	}
 	if f.sets.Load() != 0 {
 		t.Fatalf("a reformatted but equal config was rewritten")
 	}
-	m.Config = types.StringValue(`{"a":false,"b":[1,2]}`)
-	if err := updateDNSApp(context.Background(), c, hc, m, m); err != nil {
+	plan.Config = types.StringValue(`{"a":false,"b":[1,2]}`)
+	if err := updateDNSApp(context.Background(), c, hc, plan, prior); err != nil {
 		t.Fatal(err)
 	}
 	if f.sets.Load() != 1 || f.lastSet != `{"a":false,"b":[1,2]}` {
 		t.Fatalf("changed config not written verbatim: sets=%d last=%q", f.sets.Load(), f.lastSet)
+	}
+}
+
+func TestDNSApp_CreateAppliesConfig(t *testing.T) {
+	url, sum, hc := archiveServer(t)
+	f := &fakeAppConfig{missing: true}
+	c := f.client(t)
+	plan := appModel(url, sum)
+	plan.Config = types.StringValue(`{"useInMemoryDb":true}`)
+	installed, err := createDNSApp(context.Background(), c, hc, plan)
+	if err != nil || !installed {
+		t.Fatalf("installed=%v err=%v", installed, err)
+	}
+	if f.uploads.Load() != 1 || f.sets.Load() != 1 || f.lastSet != `{"useInMemoryDb":true}` {
+		t.Fatalf("uploads=%d sets=%d lastSet=%q", f.uploads.Load(), f.sets.Load(), f.lastSet)
+	}
+}
+
+func TestDNSApp_CreateReportsInstalledWhenConfigFails(t *testing.T) {
+	url, sum, hc := archiveServer(t)
+	f := &fakeAppConfig{missing: true, setFail: true}
+	c := f.client(t)
+	plan := appModel(url, sum)
+	plan.Config = types.StringValue(`{"x":1}`)
+	installed, err := createDNSApp(context.Background(), c, hc, plan)
+	if err == nil || !installed {
+		t.Fatalf("want installed=true with an error, got installed=%v err=%v", installed, err)
+	}
+}
+
+func TestDNSApp_RefreshConfig(t *testing.T) {
+	f := &fakeAppConfig{live: "{\n  \"a\": 1\n}"}
+	c := f.client(t)
+	ctx := context.Background()
+
+	got, err := refreshDNSAppConfig(ctx, c, "Demo App", types.StringNull())
+	if err != nil || !got.IsNull() || f.gets.Load() != 0 {
+		t.Fatalf("unmanaged: got=%v err=%v gets=%d", got, err, f.gets.Load())
+	}
+	got, err = refreshDNSAppConfig(ctx, c, "Demo App", types.StringValue(`{"a":1}`))
+	if err != nil || got.ValueString() != `{"a":1}` {
+		t.Fatalf("equal config must keep the state spelling: got=%v err=%v", got, err)
+	}
+	got, err = refreshDNSAppConfig(ctx, c, "Demo App", types.StringValue(`{"a":2}`))
+	if err != nil || got.ValueString() != f.live {
+		t.Fatalf("drift must replace state with the live text: got=%v err=%v", got, err)
 	}
 }
 

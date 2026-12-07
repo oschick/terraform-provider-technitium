@@ -105,9 +105,9 @@ Manages Technitium DNS Server global settings.
 
 * `dns_apps_enable_automatic_update` - (Optional, Boolean) Automatically update installed DNS apps. Replicated across a cluster, so set it on the primary node. Left unmanaged when not set.
 
-* `web_service_http_port` - (Optional, Integer) Web service HTTP port. Left unmanaged when not set. Changing it moves the API the provider is connected to: update `server_url` in the same change.
+* `web_service_http_port` - (Optional, Integer) Web service HTTP port. Left unmanaged when not set. Changing the port the provider connects through takes two steps: apply the new port, then update `server_url` (the apply itself still talks to the old port).
 
-* `web_service_tls_port` - (Optional, Integer) Web service HTTPS port. Left unmanaged when not set.
+* `web_service_tls_port` - (Optional, Integer) Web service HTTPS port. Left unmanaged when not set. As for the HTTP port, changing the port the provider connects through takes two steps: apply the new port, then update `server_url`.
 
 ## Attributes Reference
 

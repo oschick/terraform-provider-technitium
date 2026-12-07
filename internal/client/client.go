@@ -456,6 +456,9 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// secretParams are request parameters whose whole value is redacted from error
+// messages. Only the complete value is matched, never fragments of it: for
+// "config" that is the full app config text.
 var secretParams = []string{"pass", "newPass", "proxyPassword", "primaryNodePassword", "primaryNodeTotp", "ssoClientSecret", "webServiceTlsCertificatePassword", "config"}
 
 func requestSecrets(params url.Values) []string {

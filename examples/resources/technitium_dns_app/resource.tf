@@ -5,7 +5,9 @@ resource "technitium_dns_app" "query_logs" {
   url     = "https://download.technitium.com/dns/apps/QueryLogsSqliteApp-v9.zip"
   sha256  = "c499ee2b30f91c81de5bc6a4e954f41baff11e744483c41c8adcefbea8a4799e"
 
-  # Optional: the app's whole config, replacing what the server holds.
+  # Optional: the app's FULL config. It replaces everything the server holds, so a partial
+  # config resets every other setting to the app's defaults. Pass a config that contains
+  # credentials from a sensitive variable.
   config = jsonencode({
     useInMemoryDb = true
   })

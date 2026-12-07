@@ -102,9 +102,10 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				},
 			},
 			"config": schema.StringAttribute{
-				Description: "The app's full config text, usually JSON (use jsonencode). Replaces the whole " +
-					"config on the server; nothing is merged. It is applied after every install or update, " +
-					"because a re-installed app may reset it. Technitium may reformat JSON; values that parse " +
+				Description: "The app's FULL config text, usually JSON (use jsonencode). Replaces the whole " +
+					"config on the server; nothing is merged, so a partial config drops every other setting " +
+					"back to the app's built-in defaults. It is applied after every install or archive upload " +
+					"(a re-installed app may reset it) and whenever it changes. Technitium may reformat JSON; values that parse " +
 					"as equal JSON cause no difference. When unset, the config is unmanaged: it is neither " +
 					"read nor written. An import leaves it unset until the configuration sets it. " +
 					"The attribute is not marked sensitive, so plans show it; an app config that holds " +
@@ -169,44 +170,59 @@ func configsEqual(a, b string) bool {
 	return a == b
 }
 
-// applyDNSAppConfig writes the planned config when it is managed and the
-// server does not already hold an equal one. force writes it unconditionally
-// (after an upload, which may have reset the config).
-func applyDNSAppConfig(ctx context.Context, c *client.Client, m DNSAppResourceModel, force bool) error {
+// applyDNSAppConfig writes the planned config when it is managed.
+func applyDNSAppConfig(ctx context.Context, c *client.Client, m DNSAppResourceModel) error {
 	if m.Config.IsNull() || m.Config.IsUnknown() {
 		return nil
 	}
-	name := m.Name.ValueString()
-	if !force {
-		live, err := c.AppConfigGet(ctx, name)
-		if err != nil {
-			return err
-		}
-		if configsEqual(live, m.Config.ValueString()) {
-			return nil
-		}
+	return c.AppConfigSet(ctx, m.Name.ValueString(), m.Config.ValueString())
+}
+
+// configChanged reports whether the planned config differs from the prior state's.
+func configChanged(plan, prior DNSAppResourceModel) bool {
+	if plan.Config.IsNull() || prior.Config.IsNull() {
+		return plan.Config.IsNull() != prior.Config.IsNull()
 	}
-	return c.AppConfigSet(ctx, name, m.Config.ValueString())
+	return !configsEqual(plan.Config.ValueString(), prior.Config.ValueString())
 }
 
 // createDNSApp installs the app. An app that is already installed is never
-// taken over: adoption is by import only.
-func createDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan DNSAppResourceModel) error {
+// taken over: adoption is by import only. installed reports whether the app
+// is on the server afterwards, even when applying the config then failed, so
+// the caller can record it instead of leaving an unmanaged install behind.
+func createDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan DNSAppResourceModel) (installed bool, err error) {
 	name := plan.Name.ValueString()
 	if err := c.CheckAppUpload(); err != nil {
-		return err
+		return false, err
 	}
-	_, err := c.AppGet(ctx, name)
+	_, err = c.AppGet(ctx, name)
 	if err == nil {
-		return fmt.Errorf("DNS App %q is already installed; import it instead (terraform import / an import block with the app name as ID)", name)
+		return false, fmt.Errorf("DNS App %q is already installed; import it instead (terraform import / an import block with the app name as ID)", name)
 	}
 	if !errors.Is(err, client.ErrAppNotFound) {
-		return fmt.Errorf("reading DNS App before install: %w", err)
+		return false, fmt.Errorf("reading DNS App before install: %w", err)
 	}
 	if err := applyDNSApp(ctx, c, hc, plan, false); err != nil {
-		return err
+		return false, err
 	}
-	return applyDNSAppConfig(ctx, c, plan, true)
+	return true, applyDNSAppConfig(ctx, c, plan)
+}
+
+// refreshDNSAppConfig returns the config to keep in state: null stays null
+// (unmanaged); a managed config keeps its spelling when the server's is JSON-equal
+// and is replaced by the server's text on drift.
+func refreshDNSAppConfig(ctx context.Context, c *client.Client, name string, cur types.String) (types.String, error) {
+	if cur.IsNull() {
+		return cur, nil
+	}
+	live, err := c.AppConfigGet(ctx, name)
+	if err != nil {
+		return cur, err
+	}
+	if configsEqual(live, cur.ValueString()) {
+		return cur, nil
+	}
+	return types.StringValue(live), nil
 }
 
 // updateDNSApp uploads the archive when the installed version differs from the
@@ -221,12 +237,15 @@ func updateDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan, 
 	installed := err == nil
 	changedPin := !prior.SHA256.IsNull() && !strings.EqualFold(prior.SHA256.ValueString(), plan.SHA256.ValueString())
 	if installed && app.Version == plan.Version.ValueString() && !changedPin {
-		return applyDNSAppConfig(ctx, c, plan, false)
+		if configChanged(plan, prior) {
+			return applyDNSAppConfig(ctx, c, plan)
+		}
+		return nil
 	}
 	if err := applyDNSApp(ctx, c, hc, plan, installed); err != nil {
 		return err
 	}
-	return applyDNSAppConfig(ctx, c, plan, true)
+	return applyDNSAppConfig(ctx, c, plan)
 }
 
 // deleteDNSApp uninstalls the app; one that is already gone counts as done.
@@ -246,7 +265,16 @@ func (r *DNSAppResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := createDNSApp(ctx, r.client, nil, plan); err != nil {
+	installed, err := createDNSApp(ctx, r.client, nil, plan)
+	if err != nil {
+		if installed {
+			// The app is on the server but its config was not applied: record
+			// it (config unset, so the next plan sees the difference) so a
+			// retry does not hit "already installed".
+			plan.ID = plan.Name
+			plan.Config = types.StringNull()
+			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		}
 		resp.Diagnostics.AddError("Error installing DNS App", err.Error())
 		return
 	}
@@ -271,16 +299,12 @@ func (r *DNSAppResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 	state.ID = types.StringValue(app.Name)
 	state.Version = types.StringValue(app.Version)
-	if !state.Config.IsNull() {
-		live, err := r.client.AppConfigGet(ctx, app.Name)
-		if err != nil {
-			resp.Diagnostics.AddError("Error reading DNS App config", err.Error())
-			return
-		}
-		if !configsEqual(live, state.Config.ValueString()) {
-			state.Config = types.StringValue(live)
-		}
+	cfg, err := refreshDNSAppConfig(ctx, r.client, app.Name, state.Config)
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading DNS App config", err.Error())
+		return
 	}
+	state.Config = cfg
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
