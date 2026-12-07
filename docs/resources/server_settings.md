@@ -169,6 +169,10 @@ resource "technitium_server_settings" "forwarding" {
 
 * `dns_apps_enable_automatic_update` - (Optional, Boolean) Automatically update installed DNS apps. Replicated across a cluster, so set it on the primary node. Left unmanaged when not set.
 
+* `web_service_http_port` - (Optional, Integer) Web service HTTP port. Left unmanaged when not set. Changing it moves the API the provider is connected to: update `server_url` in the same change.
+
+* `web_service_tls_port` - (Optional, Integer) Web service HTTPS port. Left unmanaged when not set.
+
 ## Attributes Reference
 
 In addition to the arguments above, the following computed attributes are exported:
