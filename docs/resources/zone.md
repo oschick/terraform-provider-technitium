@@ -36,7 +36,40 @@ resource "technitium_zone" "secondary" {
   name = "example.com"
   type = "Secondary"
 
+  # The primary(ies) to transfer from. The first transfer happens while the zone
+  # is created, so the primary must be reachable and allow this server.
+  primary_name_server_addresses = ["10.0.10.12"]
+  zone_transfer_protocol        = "Tcp"
+
   primary_zone_transfer_tsig_key_name = technitium_tsig_key.transfer.key_name
+}
+```
+
+### Dynamic Updates with TSIG Authentication
+
+```hcl
+# cert-manager solves ACME DNS-01 challenges with RFC 2136 dynamic updates.
+# The key may only change TXT records below apps.example.com, and only from
+# the cluster network.
+resource "technitium_tsig_key" "cert_manager" {
+  key_name  = "cert-manager"
+  algorithm = "hmac-sha256"
+}
+
+resource "technitium_zone" "example" {
+  name = "example.com"
+  type = "Primary"
+
+  dynamic_update             = "UseSpecifiedNetworkACL"
+  dynamic_update_network_acl = ["192.0.2.0/24"]
+
+  dynamic_update_security_policies = [
+    {
+      tsig_key_name = technitium_tsig_key.cert_manager.key_name
+      domain        = "*.apps.example.com"
+      allowed_types = ["TXT"]
+    },
+  ]
 }
 ```
 
@@ -232,7 +265,39 @@ resource "technitium_zone" "going_insecure" {
 
 * `primary_zone_transfer_tsig_key_name` - (Optional, String) TSIG key name for authenticating zone transfers from the primary server. Only valid for `Secondary`, `SecondaryForwarder`, and `SecondaryCatalog` zones.
 
+* `dynamic_update` - (Optional, String) Dynamic updates (RFC 2136) policy. Valid values: `Deny`, `Allow`, `AllowOnlyZoneNameServers`, `UseSpecifiedNetworkACL`, `AllowZoneNameServersAndUseSpecifiedNetworkACL`. When unset, the server value is left unmanaged.
+
+* `dynamic_update_network_acl` - (Optional, List of String) Network ACL used when `dynamic_update` uses a specified network ACL.
+
+* `dynamic_update_security_policies` - (Optional, Set of Object) TSIG security policies for dynamic updates. Only valid for `Primary` and `Forwarder` zones. See [dynamic_update_security_policies](#dynamic_update_security_policies) below.
+
+* `primary_name_server_addresses` - (Optional, Computed, List of String) Primary name servers a `Secondary`, `SecondaryForwarder`, `SecondaryCatalog`, or `Stub` zone transfers from, in order of preference. Each entry is an IP address or domain name, optionally with a port (`10.0.0.1`, `10.0.0.1:5353`, `[2001:db8::1]:853`). At least one entry when set. Rejected at plan time on other zone types. See [Secondary and Stub zones](#secondary-and-stub-zones) below.
+
+* `zone_transfer_protocol` - (Optional, Computed, String) Protocol used to transfer the zone from its primary. Valid values: `Tcp`, `Tls`, `Quic`. Only valid for `Secondary`, `SecondaryForwarder`, and `SecondaryCatalog` zones (Technitium reports no transfer protocol for `Stub`); rejected at plan time on other types. When unset the server default (`Tcp`) is read back.
+
 * `dnssec` - (Optional, Block) DNSSEC signing configuration. Only valid for `Primary` zones. See [dnssec](#dnssec) below.
+
+### dynamic_update_security_policies
+
+When policies are set, Technitium accepts only dynamic updates signed with a TSIG key, and a key may only update the record types a policy allows it for the domain. `dynamic_update` still decides which clients may send updates at all; while it is `Deny`, the server default for a new zone, the policies have no effect and the plan shows a warning. An empty set (`[]`) removes all policies and stops TSIG authentication of dynamic updates. When the attribute is unset, the server value is left unmanaged, and an imported zone leaves it unmanaged until it is configured.
+
+Technitium stores key names and domains in lowercase without a trailing dot and record types in uppercase, so only these forms are accepted. Use `lower()` for a key name with uppercase letters. It merges policies with the same key and domain, so each key and domain pair may appear once.
+
+Each policy supports the following arguments:
+
+* `tsig_key_name` - (Required, String) Name of the TSIG key the policy applies to. The key must exist on the server.
+
+* `domain` - (Required, String) Domain name within the zone. A domain starting with `*.` covers all sub domain names, but not the domain itself: `*.example.com` does not allow updates to `example.com`. Add a second policy for the domain itself if needed.
+
+* `allowed_types` - (Required, Set of String) Record types the key may update, for example `TXT`. `ANY` allows all types.
+
+### Secondary and Stub zones
+
+Technitium performs a Secondary zone's **first transfer while creating it**, so the primaries must be reachable and must permit this server (a `zone_transfer` ACL entry for it, plus `zone_transfer_tsig_key_names` and `primary_zone_transfer_tsig_key_name` when TSIG is used) at apply time. The provider therefore sends `primary_name_server_addresses`, `zone_transfer_protocol` and `primary_zone_transfer_tsig_key_name` on the create call itself.
+
+* Creating a `Secondary`, `SecondaryForwarder`, `SecondaryCatalog`, or `Stub` zone **without** `primary_name_server_addresses` is not an error, because Technitium documents the parameter as optional (it then tries to discover the primary itself), but it draws a plan-time warning: for an internal zone that cannot be resolved from this server the discovery fails and so does the create.
+* The server stores addresses in its own form (for example `10.0.0.1` becomes `10.0.0.1:853` under `Tls`, and `2001:db8::1` becomes `[2001:db8::1]`). The value you configured is kept in state when it means the same thing, so this causes no diff; a genuinely different value is reported as drift. Order is significant.
+* Both attributes are computed: omitting them leaves the server's values untouched, and `terraform import` reads them from the server. Technitium has no way to clear the primaries of a Secondary in place, so the list cannot be emptied.
 
 ### dnssec
 
