@@ -456,7 +456,7 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-var secretParams = []string{"pass", "newPass", "proxyPassword", "primaryNodePassword", "primaryNodeTotp", "ssoClientSecret", "webServiceTlsCertificatePassword"}
+var secretParams = []string{"pass", "newPass", "proxyPassword", "primaryNodePassword", "primaryNodeTotp", "ssoClientSecret", "webServiceTlsCertificatePassword", "config"}
 
 func requestSecrets(params url.Values) []string {
 	var out []string

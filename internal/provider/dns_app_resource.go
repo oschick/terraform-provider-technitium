@@ -106,7 +106,9 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					"config on the server; nothing is merged. It is applied after every install or update, " +
 					"because a re-installed app may reset it. Technitium may reformat JSON; values that parse " +
 					"as equal JSON cause no difference. When unset, the config is unmanaged: it is neither " +
-					"read nor written. An import leaves it unset until the configuration sets it.",
+					"read nor written. An import leaves it unset until the configuration sets it. " +
+					"The attribute is not marked sensitive, so plans show it; an app config that holds " +
+					"credentials must come from a sensitive variable, which Terraform then hides.",
 				Optional: true,
 			},
 		},
