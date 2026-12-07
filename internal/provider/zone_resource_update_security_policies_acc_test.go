@@ -264,3 +264,66 @@ func TestAccZoneResource_DynamicUpdateSecurityPolicies_Rejected(t *testing.T) {
 		})
 	}
 }
+
+// Technitium applies the update mode and ACL before it validates the
+// policies. A policy the server rejects must therefore never find the zone
+// open: the update step fails and the zone stays at Deny.
+func TestAccZoneResource_DynamicUpdateSecurityPolicies_RejectedKeepsZoneClosed(t *testing.T) {
+	const zone = "acc-update-policies-closed.example.com"
+	closed := testAccProviderHCL() + fmt.Sprintf(`
+resource "technitium_tsig_key" "a" {
+  key_name  = "acc-update-a.%[1]s"
+  algorithm = "hmac-sha256"
+}
+
+resource "technitium_zone" "policies" {
+  name           = %[1]q
+  type           = "Primary"
+  dynamic_update = "Deny"
+}
+`, zone)
+	open := testAccProviderHCL() + fmt.Sprintf(`
+resource "technitium_tsig_key" "a" {
+  key_name  = "acc-update-a.%[1]s"
+  algorithm = "hmac-sha256"
+}
+
+resource "technitium_zone" "policies" {
+  name                       = %[1]q
+  type                       = "Primary"
+  dynamic_update             = "UseSpecifiedNetworkACL"
+  dynamic_update_network_acl = ["192.0.2.0/24"]
+
+  dynamic_update_security_policies = [{
+    tsig_key_name = technitium_tsig_key.a.key_name
+    domain        = "other.example.com"
+    allowed_types = ["TXT"]
+  }]
+}
+`, zone)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: closed},
+			{
+				Config:      open,
+				ExpectError: regexp.MustCompile(`must be part of the current zone`),
+			},
+			// The failed apply must not have opened the zone.
+			{
+				Config: closed,
+				Check: func(*terraform.State) error {
+					z, err := testAccDirectClient(t).ZoneOptionsGet(context.Background(), zone)
+					if err != nil {
+						return err
+					}
+					if z.Update != "Deny" || len(z.UpdateNetworkACL) != 0 {
+						return fmt.Errorf("zone update = %q, ACL = %v after a rejected policy, want Deny and no ACL", z.Update, z.UpdateNetworkACL)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

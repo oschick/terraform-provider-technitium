@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 )
 
@@ -235,7 +236,47 @@ func (c *Client) ZoneOptionsGet(ctx context.Context, name string) (*Zone, error)
 }
 
 // ZoneOptionsSet updates zone-specific options.
+//
+// Technitium applies update, updateNetworkACL and updateSecurityPolicies in
+// that order, in memory, and rejects a bad policy only after the mode and ACL
+// are live. A call that opens dynamic updates together with a policy would
+// therefore leave the zone open to unsigned updates when the policy is
+// rejected. In that case the policies are sent first without the mode and
+// ACL, read back and compared, and only then are the mode and ACL sent. When
+// the mode is Deny the single call closes the zone before the policy is
+// parsed, so it stays one call.
 func (c *Client) ZoneOptionsSet(ctx context.Context, name string, opts map[string]string) error {
+	policies, hasPolicies := opts["updateSecurityPolicies"]
+	_, hasMode := opts["update"]
+	_, hasACL := opts["updateNetworkACL"]
+	if !hasPolicies || !(hasMode || hasACL) || opts["update"] == "Deny" {
+		return c.zoneOptionsPost(ctx, name, opts)
+	}
+
+	first := make(map[string]string, len(opts))
+	second := make(map[string]string, 2)
+	for k, v := range opts {
+		switch k {
+		case "update", "updateNetworkACL":
+			second[k] = v
+		default:
+			first[k] = v
+		}
+	}
+	if err := c.zoneOptionsPost(ctx, name, first); err != nil {
+		return fmt.Errorf("%w (dynamic update mode and network ACL not changed)", err)
+	}
+	zone, err := c.ZoneOptionsGet(ctx, name)
+	if err != nil {
+		return fmt.Errorf("confirming update security policies of %q (dynamic update mode and network ACL not changed): %w", name, err)
+	}
+	if got, want := canonicalUpdateSecurityPolicies(zone.UpdateSecurityPolicies), canonicalUpdateSecurityPolicies(parseUpdateSecurityPolicies(policies)); got != want {
+		return fmt.Errorf("zone %q reports update security policies %q, want %q (dynamic update mode and network ACL not changed)", name, got, want)
+	}
+	return c.zoneOptionsPost(ctx, name, second)
+}
+
+func (c *Client) zoneOptionsPost(ctx context.Context, name string, opts map[string]string) error {
 	params := url.Values{
 		"zone": {name},
 	}
@@ -248,6 +289,35 @@ func (c *Client) ZoneOptionsSet(ctx context.Context, name string, opts map[strin
 		return fmt.Errorf("setting zone options for %q: %w", name, err)
 	}
 	return nil
+}
+
+// parseUpdateSecurityPolicies is the inverse of FormatUpdateSecurityPolicies.
+func parseUpdateSecurityPolicies(s string) []UpdateSecurityPolicy {
+	if s == "false" || s == "" {
+		return nil
+	}
+	cells := strings.Split(s, "|")
+	var out []UpdateSecurityPolicy
+	for i := 0; i+2 < len(cells); i += 3 {
+		out = append(out, UpdateSecurityPolicy{TsigKeyName: cells[i], Domain: cells[i+1], AllowedTypes: strings.Split(cells[i+2], ",")})
+	}
+	return out
+}
+
+// canonicalUpdateSecurityPolicies renders policies independent of row order,
+// type order and letter case, the way the server normalises them.
+func canonicalUpdateSecurityPolicies(policies []UpdateSecurityPolicy) string {
+	rows := make([]string, 0, len(policies))
+	for _, p := range policies {
+		types := make([]string, len(p.AllowedTypes))
+		for i, t := range p.AllowedTypes {
+			types[i] = strings.ToUpper(t)
+		}
+		sort.Strings(types)
+		rows = append(rows, strings.ToLower(p.TsigKeyName)+"|"+strings.ToLower(p.Domain)+"|"+strings.Join(types, ","))
+	}
+	sort.Strings(rows)
+	return strings.Join(rows, "|")
 }
 
 // ZoneSetCatalog assigns a member zone to a catalog zone. Passing an empty

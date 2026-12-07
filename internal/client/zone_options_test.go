@@ -5,9 +5,12 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -180,5 +183,194 @@ func TestZoneOptionsGet_ParsesPrimaryNameServers(t *testing.T) {
 	}
 	if z.PrimaryZoneTransferProtocol != "Tls" {
 		t.Fatalf("PrimaryZoneTransferProtocol = %q, want Tls", z.PrimaryZoneTransferProtocol)
+	}
+}
+
+// zoneOptionsFake records the options/set and options/get calls in order and
+// models the server's non-atomic SetZoneOptions: update mode and ACL take
+// effect before the security policies are validated.
+type zoneOptionsFake struct {
+	calls    []string // "set:<sorted param names>" or "get"
+	update   string
+	acl      string
+	policies string // wire format as FormatUpdateSecurityPolicies
+	reject   bool   // reject any updateSecurityPolicies
+	dropPol  bool   // accept but silently not store the policies
+}
+
+func (f *zoneOptionsFake) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch r.URL.Path {
+		case "/api/zones/options/set":
+			names := []string{}
+			for _, k := range []string{"update", "updateNetworkACL", "updateSecurityPolicies", "queryAccess"} {
+				if r.PostForm.Has(k) {
+					names = append(names, k)
+				}
+			}
+			f.calls = append(f.calls, "set:"+strings.Join(names, ","))
+			if v := r.PostForm.Get("update"); v != "" {
+				f.update = v
+			}
+			if v := r.PostForm.Get("updateNetworkACL"); v != "" {
+				f.acl = v
+			}
+			if v, ok := r.PostForm["updateSecurityPolicies"]; ok {
+				if f.reject {
+					_, _ = fmt.Fprint(w, `{"status":"error","errorMessage":"domain must be part of the current zone"}`)
+					return
+				}
+				if !f.dropPol {
+					f.policies = v[0]
+				}
+			}
+			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+		case "/api/zones/options/get":
+			f.calls = append(f.calls, "get")
+			pols := []UpdateSecurityPolicy{}
+			if f.policies != "" && f.policies != "false" {
+				cells := strings.Split(f.policies, "|")
+				for i := 0; i+2 < len(cells); i += 3 {
+					pols = append(pols, UpdateSecurityPolicy{TsigKeyName: cells[i], Domain: cells[i+1], AllowedTypes: strings.Split(cells[i+2], ",")})
+				}
+			}
+			b, _ := json.Marshal(map[string]any{"status": "ok", "response": map[string]any{
+				"name": "example.internal", "type": "Primary", "update": f.update, "updateSecurityPolicies": pols,
+			}})
+			_, _ = w.Write(b)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}
+}
+
+func newFakeClient(t *testing.T, f *zoneOptionsFake) *Client {
+	t.Helper()
+	srv := newTestServer(t, f.handler(t))
+	c, err := NewClient(ClientConfig{BaseURL: srv.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	return c
+}
+
+const openPolicyOpts = "AllowZoneNameServersAndUseSpecifiedNetworkACL"
+
+// The policies must be effective, and confirmed, before the mode and ACL
+// open the zone.
+func TestZoneOptionsSet_PoliciesBeforeOpeningUpdate(t *testing.T) {
+	f := &zoneOptionsFake{update: "Deny"}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateNetworkACL":       "10.0.0.0/16",
+		"updateSecurityPolicies": "k1|example.internal|TXT,A",
+		"queryAccess":            "Allow",
+	})
+	if err != nil {
+		t.Fatalf("ZoneOptionsSet: %v", err)
+	}
+	want := []string{"set:updateSecurityPolicies,queryAccess", "get", "set:update,updateNetworkACL"}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+	if f.update != openPolicyOpts || f.acl != "10.0.0.0/16" {
+		t.Fatalf("zone not opened: update=%q acl=%q", f.update, f.acl)
+	}
+}
+
+// A rejected policy must leave the zone closed.
+func TestZoneOptionsSet_RejectedPolicyLeavesZoneClosed(t *testing.T) {
+	f := &zoneOptionsFake{update: "Deny", reject: true}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateNetworkACL":       "10.0.0.0/16",
+		"updateSecurityPolicies": "k1|other.example|TXT",
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if f.update != "Deny" || f.acl != "" {
+		t.Fatalf("zone opened despite rejection: update=%q acl=%q", f.update, f.acl)
+	}
+}
+
+// A policy the server accepted but did not store must also keep the zone
+// closed.
+func TestZoneOptionsSet_PolicyMismatchOnReadBackLeavesZoneClosed(t *testing.T) {
+	f := &zoneOptionsFake{update: "Deny", dropPol: true}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateSecurityPolicies": "k1|example.internal|TXT",
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if f.update != "Deny" {
+		t.Fatalf("zone opened despite mismatch: update=%q", f.update)
+	}
+}
+
+// The server sorts the types and may change case; the read-back comparison
+// ignores both, and an empty policy set ("false") matches an empty list.
+func TestZoneOptionsSet_ReadBackComparisonIsNormalised(t *testing.T) {
+	f := &zoneOptionsFake{update: "Deny"}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateSecurityPolicies": "K1|Example.Internal|TXT,A|k2|*.example.internal|A",
+	})
+	if err != nil {
+		t.Fatalf("ZoneOptionsSet: %v", err)
+	}
+	f2 := &zoneOptionsFake{update: "Deny", policies: "k1|example.internal|A"}
+	c2 := newFakeClient(t, f2)
+	if err := c2.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateSecurityPolicies": "false",
+	}); err != nil {
+		t.Fatalf("ZoneOptionsSet clearing policies: %v", err)
+	}
+}
+
+// Closing the zone must not wait for the policy change: a single call, which
+// the server applies mode first.
+func TestZoneOptionsSet_DenyIsASingleCall(t *testing.T) {
+	f := &zoneOptionsFake{update: openPolicyOpts, acl: "10.0.0.0/16", policies: "k1|example.internal|TXT"}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 "Deny",
+		"updateNetworkACL":       "false",
+		"updateSecurityPolicies": "false",
+	})
+	if err != nil {
+		t.Fatalf("ZoneOptionsSet: %v", err)
+	}
+	if want := []string{"set:update,updateNetworkACL,updateSecurityPolicies"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+// Without a policy, or without a mode or ACL to open, nothing changes: one
+// call as before.
+func TestZoneOptionsSet_SingleCallWhenNothingToOrder(t *testing.T) {
+	for name, opts := range map[string]map[string]string{
+		"no policy":         {"update": openPolicyOpts, "updateNetworkACL": "10.0.0.0/16"},
+		"policy only":       {"updateSecurityPolicies": "k1|example.internal|TXT"},
+		"unrelated options": {"queryAccess": "Allow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &zoneOptionsFake{update: "Deny"}
+			c := newFakeClient(t, f)
+			if err := c.ZoneOptionsSet(context.Background(), "example.internal", opts); err != nil {
+				t.Fatalf("ZoneOptionsSet: %v", err)
+			}
+			if len(f.calls) != 1 {
+				t.Fatalf("calls = %v, want one set call", f.calls)
+			}
+		})
 	}
 }

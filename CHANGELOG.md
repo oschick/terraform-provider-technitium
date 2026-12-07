@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Go 1.27.2 and `golang.org/x/net` v0.60.0 for standard-library and x/net vulnerabilities reported by govulncheck. ([#177])
 - Go 1.27.3 for GO-2026-6809 (`crypto/x509`). ([#182])
 - Go 1.27.4 for GO-2026-6859 (`net/http`).
+- `technitium_zone`: a rejected `dynamic_update_security_policies` no longer leaves the zone open to unsigned RFC 2136 updates. Technitium applies `dynamic_update` and `dynamic_update_network_acl` before it validates the policies; the provider now sends and confirms the policies first and opens the mode and ACL only afterwards. Disabling (`Deny`) is still one call that closes first.
 
 ### Added
 
