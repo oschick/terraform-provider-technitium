@@ -310,19 +310,19 @@ resource "technitium_zone" "policies" {
 				Config:      open,
 				ExpectError: regexp.MustCompile(`must be part of the current zone`),
 			},
-			// The failed apply must not have opened the zone.
+			// The failed apply must not have opened the zone. PreConfig runs
+			// before the next apply, which would reset the mode itself.
 			{
-				Config: closed,
-				Check: func(*terraform.State) error {
+				PreConfig: func() {
 					z, err := testAccDirectClient(t).ZoneOptionsGet(context.Background(), zone)
 					if err != nil {
-						return err
+						t.Fatal(err)
 					}
 					if z.Update != "Deny" || len(z.UpdateNetworkACL) != 0 {
-						return fmt.Errorf("zone update = %q, ACL = %v after a rejected policy, want Deny and no ACL", z.Update, z.UpdateNetworkACL)
+						t.Fatalf("zone update = %q, ACL = %v after a rejected policy, want Deny and no ACL", z.Update, z.UpdateNetworkACL)
 					}
-					return nil
 				},
+				Config: closed,
 			},
 		},
 	})

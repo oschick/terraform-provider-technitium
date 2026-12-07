@@ -326,14 +326,6 @@ func TestZoneOptionsSet_ReadBackComparisonIsNormalised(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ZoneOptionsSet: %v", err)
 	}
-	f2 := &zoneOptionsFake{update: "Deny", policies: "k1|example.internal|A"}
-	c2 := newFakeClient(t, f2)
-	if err := c2.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
-		"update":                 openPolicyOpts,
-		"updateSecurityPolicies": "false",
-	}); err != nil {
-		t.Fatalf("ZoneOptionsSet clearing policies: %v", err)
-	}
 }
 
 // Closing the zone must not wait for the policy change: a single call, which
@@ -372,5 +364,68 @@ func TestZoneOptionsSet_SingleCallWhenNothingToOrder(t *testing.T) {
 				t.Fatalf("calls = %v, want one set call", f.calls)
 			}
 		})
+	}
+}
+
+// Clearing the policies while narrowing the mode must be one call: policies
+// first would leave the old, wider mode without TSIG enforcement.
+func TestZoneOptionsSet_ClearingPoliciesIsASingleCall(t *testing.T) {
+	f := &zoneOptionsFake{update: "Allow", policies: "k1|example.internal|TXT"}
+	c := newFakeClient(t, f)
+	err := c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 "UseSpecifiedNetworkACL",
+		"updateNetworkACL":       "10.0.0.0/16",
+		"updateSecurityPolicies": "false",
+	})
+	if err != nil {
+		t.Fatalf("ZoneOptionsSet: %v", err)
+	}
+	if want := []string{"set:update,updateNetworkACL,updateSecurityPolicies"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+// The mode comparison is case-insensitive, as on the server.
+func TestZoneOptionsSet_DenyIsCaseInsensitive(t *testing.T) {
+	f := &zoneOptionsFake{update: openPolicyOpts, reject: true}
+	c := newFakeClient(t, f)
+	_ = c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 "deny",
+		"updateSecurityPolicies": "k1|example.internal|TXT",
+	})
+	if want := []string{"set:update,updateSecurityPolicies"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+// A failing read-back or second call surfaces as an error and never skips
+// ahead.
+func TestZoneOptionsSet_SecondCallFailureIsReported(t *testing.T) {
+	var calls []string
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		calls = append(calls, r.URL.Path)
+		switch {
+		case r.URL.Path == "/api/zones/options/get":
+			_, _ = fmt.Fprint(w, `{"status":"ok","response":{"name":"example.internal","type":"Primary","updateSecurityPolicies":[{"tsigKeyName":"k1","domain":"example.internal","allowedTypes":["TXT"]}]}}`)
+		case r.PostForm.Has("update"):
+			_, _ = fmt.Fprint(w, `{"status":"error","errorMessage":"bad acl"}`)
+		default:
+			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+		}
+	})
+	c, err := NewClient(ClientConfig{BaseURL: srv.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	err = c.ZoneOptionsSet(context.Background(), "example.internal", map[string]string{
+		"update":                 openPolicyOpts,
+		"updateSecurityPolicies": "k1|example.internal|TXT",
+	})
+	if err == nil || !strings.Contains(err.Error(), "bad acl") {
+		t.Fatalf("err = %v, want the second call's error", err)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("calls = %v", calls)
 	}
 }

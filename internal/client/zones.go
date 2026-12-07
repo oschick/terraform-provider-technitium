@@ -244,12 +244,15 @@ func (c *Client) ZoneOptionsGet(ctx context.Context, name string) (*Zone, error)
 // rejected. In that case the policies are sent first without the mode and
 // ACL, read back and compared, and only then are the mode and ACL sent. When
 // the mode is Deny the single call closes the zone before the policy is
-// parsed, so it stays one call.
+// parsed, so it stays one call. Clearing the policies also stays one call:
+// the server never rejects it, and it must not run before the mode and ACL
+// narrow, because a zone without policies accepts unsigned updates.
 func (c *Client) ZoneOptionsSet(ctx context.Context, name string, opts map[string]string) error {
 	policies, hasPolicies := opts["updateSecurityPolicies"]
 	_, hasMode := opts["update"]
 	_, hasACL := opts["updateNetworkACL"]
-	if !hasPolicies || !(hasMode || hasACL) || opts["update"] == "Deny" {
+	if !hasPolicies || !(hasMode || hasACL) || strings.EqualFold(opts["update"], "Deny") ||
+		len(parseUpdateSecurityPolicies(policies)) == 0 {
 		return c.zoneOptionsPost(ctx, name, opts)
 	}
 
