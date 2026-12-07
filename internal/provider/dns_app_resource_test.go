@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -465,6 +466,16 @@ resource "technitium_dns_app" "test" {
 			},
 			{
 				// A config on the app, then an empty plan: Technitium's reformatting must not show as a diff.
+				Config: strings.Replace(cfg, "sha256  = ", "config  = jsonencode({ useInMemoryDb = true })\n  sha256  = ", 1),
+				Check:  resource.TestCheckResourceAttr(res, "config", `{"useInMemoryDb":true}`),
+			},
+			{
+				// A config the app rejects fails the apply and leaves the previous config in place.
+				Config:      strings.Replace(cfg, "sha256  = ", "config  = jsonencode({ maxQueueSize = \"x\" })\n  sha256  = ", 1),
+				ExpectError: regexp.MustCompile(`(?s)Error updating DNS App`),
+			},
+			{
+				// The valid config applies again and plans empty: the live config stayed the valid one.
 				Config: strings.Replace(cfg, "sha256  = ", "config  = jsonencode({ useInMemoryDb = true })\n  sha256  = ", 1),
 				Check:  resource.TestCheckResourceAttr(res, "config", `{"useInMemoryDb":true}`),
 			},

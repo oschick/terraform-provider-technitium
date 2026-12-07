@@ -105,7 +105,8 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "The app's FULL config text, usually JSON (use jsonencode). Replaces the whole " +
 					"config on the server; nothing is merged, so a partial config drops every other setting " +
 					"back to the app's built-in defaults. It is applied after every install or archive upload " +
-					"(a re-installed app may reset it) and whenever it changes. Technitium may reformat JSON; values that parse " +
+					"(a re-installed app may reset it) and whenever it changes. A config the app rejects fails the " +
+					"apply and leaves the previous config in place. Technitium may reformat JSON; values that parse " +
 					"as equal JSON cause no difference. When unset, the config is unmanaged: it is neither " +
 					"read nor written. An import leaves it unset until the configuration sets it. " +
 					"The attribute is not marked sensitive, so plans show it; an app config that holds " +
