@@ -251,7 +251,7 @@ func (c *Client) ZoneOptionsSet(ctx context.Context, name string, opts map[strin
 	policies, hasPolicies := opts["updateSecurityPolicies"]
 	_, hasMode := opts["update"]
 	_, hasACL := opts["updateNetworkACL"]
-	if !hasPolicies || !(hasMode || hasACL) || strings.EqualFold(opts["update"], "Deny") ||
+	if !hasPolicies || (!hasMode && !hasACL) || strings.EqualFold(opts["update"], "Deny") ||
 		len(parseUpdateSecurityPolicies(policies)) == 0 {
 		return c.zoneOptionsPost(ctx, name, opts)
 	}
