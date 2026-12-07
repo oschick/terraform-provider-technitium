@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -249,6 +250,120 @@ func TestDNSApp_LegacyAuthRefusedBeforeDownload(t *testing.T) {
 	}
 }
 
+// fakeAppConfig serves one installed app's config and records the config
+// writes. Uploads count in uploads; live starts as the server-held config.
+type fakeAppConfig struct {
+	live    string
+	sets    atomic.Int32
+	gets    atomic.Int32
+	uploads atomic.Int32
+	lastSet string
+}
+
+func (f *fakeAppConfig) client(t *testing.T) *client.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/apps/list":
+			_, _ = fmt.Fprint(w, `{"status":"ok","response":{"apps":[{"name":"Demo App","version":"2.0"}]}}`)
+		case "/api/apps/install", "/api/apps/update":
+			f.uploads.Add(1)
+			f.live = "" // an upload resets the config
+			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+		case "/api/apps/config/get":
+			f.gets.Add(1)
+			b, _ := json.Marshal(f.live)
+			_, _ = fmt.Fprintf(w, `{"status":"ok","response":{"config":%s}}`, b)
+		case "/api/apps/config/set":
+			_ = r.ParseForm()
+			if r.PostForm.Get("name") != "Demo App" {
+				http.Error(w, "bad name", http.StatusBadRequest)
+				return
+			}
+			f.sets.Add(1)
+			f.lastSet = r.PostForm.Get("config")
+			f.live = f.lastSet
+			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.NewClient(client.ClientConfig{BaseURL: srv.URL, Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestDNSApp_ConfigUnmanagedTouchesNothing(t *testing.T) {
+	url, sum, hc := archiveServer(t)
+	f := &fakeAppConfig{live: `{"a":1}`}
+	c := f.client(t)
+	m := appModel(url, sum) // Config zero value is null
+	if err := updateDNSApp(context.Background(), c, hc, m, m); err != nil {
+		t.Fatal(err)
+	}
+	if f.gets.Load() != 0 || f.sets.Load() != 0 {
+		t.Fatalf("unmanaged config was touched: gets=%d sets=%d", f.gets.Load(), f.sets.Load())
+	}
+}
+
+func TestDNSApp_ConfigWrittenAfterUploadEvenWhenUnchanged(t *testing.T) {
+	url, sum, hc := archiveServer(t)
+	f := &fakeAppConfig{live: `{"useInMemoryDb":true}`}
+	c := f.client(t)
+	m := appModel(url, sum)
+	m.Config = types.StringValue(`{"useInMemoryDb":true}`)
+	// a changed pin forces an upload, which resets the config on the fake
+	prior := appModel(url, strings.Repeat("a", 64))
+	if err := updateDNSApp(context.Background(), c, hc, m, prior); err != nil {
+		t.Fatal(err)
+	}
+	if f.uploads.Load() == 0 || f.lastSet != `{"useInMemoryDb":true}` || f.live != f.lastSet {
+		t.Fatalf("config not re-applied after upload: uploads=%d lastSet=%q live=%q", f.uploads.Load(), f.lastSet, f.live)
+	}
+}
+
+func TestDNSApp_ConfigSemanticallyEqualIsNotRewritten(t *testing.T) {
+	url, sum, hc := archiveServer(t)
+	f := &fakeAppConfig{live: "{\n  \"b\": [1, 2],\n  \"a\": true\n}"}
+	c := f.client(t)
+	m := appModel(url, sum)
+	m.Config = types.StringValue(`{"a":true,"b":[1,2]}`)
+	if err := updateDNSApp(context.Background(), c, hc, m, m); err != nil {
+		t.Fatal(err)
+	}
+	if f.sets.Load() != 0 {
+		t.Fatalf("a reformatted but equal config was rewritten")
+	}
+	m.Config = types.StringValue(`{"a":false,"b":[1,2]}`)
+	if err := updateDNSApp(context.Background(), c, hc, m, m); err != nil {
+		t.Fatal(err)
+	}
+	if f.sets.Load() != 1 || f.lastSet != `{"a":false,"b":[1,2]}` {
+		t.Fatalf("changed config not written verbatim: sets=%d last=%q", f.sets.Load(), f.lastSet)
+	}
+}
+
+func TestDNSApp_ConfigsEqual(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{`{"a":1}`, "{ \"a\" : 1 }", true},
+		{`{"a":1}`, `{"a":2}`, false},
+		{"plain", "plain", true},
+		{"plain", "other", false},
+		{`{"a":1}`, "plain", false},
+	}
+	for _, tc := range cases {
+		if got := configsEqual(tc.a, tc.b); got != tc.want {
+			t.Errorf("configsEqual(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 // The Query Logs app from the pinned URL and sha256: install, read the
 // version, update in place is a no-op for the same version, then uninstall.
 // URL, sha256 and version come from the environment, so the pin lives in one place.
@@ -289,11 +404,16 @@ resource "technitium_dns_app" "test" {
 				),
 			},
 			{
+				// A config on the app, then an empty plan: Technitium's reformatting must not show as a diff.
+				Config: strings.Replace(cfg, "sha256  = ", "config  = jsonencode({ useInMemoryDb = true })\n  sha256  = ", 1),
+				Check:  resource.TestCheckResourceAttr(res, "config", `{"useInMemoryDb":true}`),
+			},
+			{
 				ResourceName:            res,
 				ImportState:             true,
 				ImportStateId:           "Query Logs (Sqlite)",
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"url", "sha256"},
+				ImportStateVerifyIgnore: []string{"url", "sha256", "config"},
 			},
 		},
 	})

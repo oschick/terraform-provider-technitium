@@ -71,6 +71,33 @@ func (c *Client) AppUpdate(ctx context.Context, name string, archive []byte) err
 	return c.appUpload(ctx, "/api/apps/update", name, archive)
 }
 
+// AppConfigGet returns the config text of an installed DNS App.
+func (c *Client) AppConfigGet(ctx context.Context, name string) (string, error) {
+	resp, err := c.doGet(ctx, "/api/apps/config/get", url.Values{"name": {name}})
+	if err != nil {
+		return "", fmt.Errorf("reading DNS App config: %w", err)
+	}
+	var out struct {
+		Config *string `json:"config"`
+	}
+	if err := json.Unmarshal(resp.Response, &out); err != nil {
+		return "", fmt.Errorf("decoding DNS App config: %w", err)
+	}
+	if out.Config == nil {
+		return "", nil
+	}
+	return *out.Config, nil
+}
+
+// AppConfigSet replaces the config text of an installed DNS App.
+func (c *Client) AppConfigSet(ctx context.Context, name, config string) error {
+	_, err := c.doPost(ctx, "/api/apps/config/set", url.Values{"name": {name}, "config": {config}})
+	if err != nil {
+		return fmt.Errorf("setting DNS App config: %w", err)
+	}
+	return nil
+}
+
 // AppUninstall removes an installed DNS App.
 func (c *Client) AppUninstall(ctx context.Context, name string) error {
 	_, err := c.doPost(ctx, "/api/apps/uninstall", url.Values{"name": {name}})

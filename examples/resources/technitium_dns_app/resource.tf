@@ -4,6 +4,11 @@ resource "technitium_dns_app" "query_logs" {
   version = "9.0"
   url     = "https://download.technitium.com/dns/apps/QueryLogsSqliteApp-v9.zip"
   sha256  = "c499ee2b30f91c81de5bc6a4e954f41baff11e744483c41c8adcefbea8a4799e"
+
+  # Optional: the app's whole config, replacing what the server holds.
+  config = jsonencode({
+    useInMemoryDb = true
+  })
 }
 
 # Import by app name:

@@ -3,12 +3,12 @@
 page_title: "technitium_dns_app Resource - terraform-provider-technitium"
 subcategory: ""
 description: |-
-  Installs a Technitium DNS App from a checksum-pinned zip archive. The provider downloads the archive over https, verifies its sha256, and only then uploads it to the server through the install or update API; the server never fetches the archive itself, so the checksum always applies. Changing version updates the installed app in place; changing name replaces it. Destroying the resource uninstalls the app. The server does not report the archive's url or sha256, so after an import they come from the configuration; the first apply after an import only records them and uploads nothing when the installed version already equals version. Later, a changed version or a changed sha256 uploads the archive again; a changed url alone does not. An app that is already installed is never taken over by create: import it (terraform import, or an import block with the app name as ID). legacy_token_auth is not supported for this resource.
+  Installs a Technitium DNS App from a checksum-pinned zip archive. The provider downloads the archive over https, verifies its sha256, and only then uploads it to the server through the install or update API; the server never fetches the archive itself, so the checksum always applies. Changing version updates the installed app in place; changing name replaces it. Destroying the resource uninstalls the app. The server does not report the archive's url or sha256, so after an import they come from the configuration; the first apply after an import only records them and uploads nothing when the installed version already equals version. Later, a changed version or a changed sha256 uploads the archive again; a changed url alone does not. An app that is already installed is never taken over by create: import it (terraform import, or an import block with the app name as ID). legacy_token_auth is not supported for this resource. When config is set, the resource owns the app's whole config text and writes it after every install or update; when config is unset, the config is not read or written.
 ---
 
 # technitium_dns_app (Resource)
 
-Installs a Technitium DNS App from a checksum-pinned zip archive. The provider downloads the archive over https, verifies its sha256, and only then uploads it to the server through the install or update API; the server never fetches the archive itself, so the checksum always applies. Changing version updates the installed app in place; changing name replaces it. Destroying the resource uninstalls the app. The server does not report the archive's url or sha256, so after an import they come from the configuration; the first apply after an import only records them and uploads nothing when the installed version already equals version. Later, a changed version or a changed sha256 uploads the archive again; a changed url alone does not. An app that is already installed is never taken over by create: import it (terraform import, or an import block with the app name as ID). legacy_token_auth is not supported for this resource.
+Installs a Technitium DNS App from a checksum-pinned zip archive. The provider downloads the archive over https, verifies its sha256, and only then uploads it to the server through the install or update API; the server never fetches the archive itself, so the checksum always applies. Changing version updates the installed app in place; changing name replaces it. Destroying the resource uninstalls the app. The server does not report the archive's url or sha256, so after an import they come from the configuration; the first apply after an import only records them and uploads nothing when the installed version already equals version. Later, a changed version or a changed sha256 uploads the archive again; a changed url alone does not. An app that is already installed is never taken over by create: import it (terraform import, or an import block with the app name as ID). legacy_token_auth is not supported for this resource. When config is set, the resource owns the app's whole config text and writes it after every install or update; when config is unset, the config is not read or written.
 
 ## Example Usage
 
@@ -19,6 +19,11 @@ resource "technitium_dns_app" "query_logs" {
   version = "9.0"
   url     = "https://download.technitium.com/dns/apps/QueryLogsSqliteApp-v9.zip"
   sha256  = "c499ee2b30f91c81de5bc6a4e954f41baff11e744483c41c8adcefbea8a4799e"
+
+  # Optional: the app's whole config, replacing what the server holds.
+  config = jsonencode({
+    useInMemoryDb = true
+  })
 }
 
 # Import by app name:
@@ -34,6 +39,10 @@ resource "technitium_dns_app" "query_logs" {
 - `sha256` (String) The SHA-256 of the archive, 64 hex characters. Verified before any upload.
 - `url` (String) The https URL of the app's zip archive.
 - `version` (String) The version the archive installs. Read from the server; a difference triggers an update.
+
+### Optional
+
+- `config` (String) The app's full config text, usually JSON (use jsonencode). Replaces the whole config on the server; nothing is merged. It is applied after every install or update, because a re-installed app may reset it. Technitium may reformat JSON; values that parse as equal JSON cause no difference. When unset, the config is unmanaged: it is neither read nor written. An import leaves it unset until the configuration sets it.
 
 ### Read-Only
 

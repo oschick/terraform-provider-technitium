@@ -5,9 +5,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -44,6 +46,7 @@ type DNSAppResourceModel struct {
 	Version types.String `tfsdk:"version"`
 	URL     types.String `tfsdk:"url"`
 	SHA256  types.String `tfsdk:"sha256"`
+	Config  types.String `tfsdk:"config"`
 }
 
 func (r *DNSAppResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -62,7 +65,9 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"Later, a changed version or a changed sha256 uploads the archive again; a changed url alone " +
 			"does not. An app that is already installed is never taken over by create: import it " +
 			"(terraform import, or an import block with the app name as ID). legacy_token_auth is not " +
-			"supported for this resource.",
+			"supported for this resource. When config is set, the resource owns the app's whole config " +
+			"text and writes it after every install or update; when config is unset, the config is not read " +
+			"or written.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description: "The app name.",
@@ -95,6 +100,14 @@ func (r *DNSAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(sha256Hex, "must be 64 hex characters"),
 				},
+			},
+			"config": schema.StringAttribute{
+				Description: "The app's full config text, usually JSON (use jsonencode). Replaces the whole " +
+					"config on the server; nothing is merged. It is applied after every install or update, " +
+					"because a re-installed app may reset it. Technitium may reformat JSON; values that parse " +
+					"as equal JSON cause no difference. When unset, the config is unmanaged: it is neither " +
+					"read nor written. An import leaves it unset until the configuration sets it.",
+				Optional: true,
 			},
 		},
 	}
@@ -145,6 +158,35 @@ func applyDNSApp(ctx context.Context, c *client.Client, hc *http.Client, m DNSAp
 	return nil
 }
 
+// configsEqual compares app config texts: as JSON when both parse, else exactly.
+func configsEqual(a, b string) bool {
+	var av, bv any
+	if json.Unmarshal([]byte(a), &av) == nil && json.Unmarshal([]byte(b), &bv) == nil {
+		return reflect.DeepEqual(av, bv)
+	}
+	return a == b
+}
+
+// applyDNSAppConfig writes the planned config when it is managed and the
+// server does not already hold an equal one. force writes it unconditionally
+// (after an upload, which may have reset the config).
+func applyDNSAppConfig(ctx context.Context, c *client.Client, m DNSAppResourceModel, force bool) error {
+	if m.Config.IsNull() || m.Config.IsUnknown() {
+		return nil
+	}
+	name := m.Name.ValueString()
+	if !force {
+		live, err := c.AppConfigGet(ctx, name)
+		if err != nil {
+			return err
+		}
+		if configsEqual(live, m.Config.ValueString()) {
+			return nil
+		}
+	}
+	return c.AppConfigSet(ctx, name, m.Config.ValueString())
+}
+
 // createDNSApp installs the app. An app that is already installed is never
 // taken over: adoption is by import only.
 func createDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan DNSAppResourceModel) error {
@@ -159,7 +201,10 @@ func createDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan D
 	if !errors.Is(err, client.ErrAppNotFound) {
 		return fmt.Errorf("reading DNS App before install: %w", err)
 	}
-	return applyDNSApp(ctx, c, hc, plan, false)
+	if err := applyDNSApp(ctx, c, hc, plan, false); err != nil {
+		return err
+	}
+	return applyDNSAppConfig(ctx, c, plan, true)
 }
 
 // updateDNSApp uploads the archive when the installed version differs from the
@@ -174,9 +219,12 @@ func updateDNSApp(ctx context.Context, c *client.Client, hc *http.Client, plan, 
 	installed := err == nil
 	changedPin := !prior.SHA256.IsNull() && !strings.EqualFold(prior.SHA256.ValueString(), plan.SHA256.ValueString())
 	if installed && app.Version == plan.Version.ValueString() && !changedPin {
-		return nil
+		return applyDNSAppConfig(ctx, c, plan, false)
 	}
-	return applyDNSApp(ctx, c, hc, plan, installed)
+	if err := applyDNSApp(ctx, c, hc, plan, installed); err != nil {
+		return err
+	}
+	return applyDNSAppConfig(ctx, c, plan, true)
 }
 
 // deleteDNSApp uninstalls the app; one that is already gone counts as done.
@@ -221,6 +269,16 @@ func (r *DNSAppResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 	state.ID = types.StringValue(app.Name)
 	state.Version = types.StringValue(app.Version)
+	if !state.Config.IsNull() {
+		live, err := r.client.AppConfigGet(ctx, app.Name)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading DNS App config", err.Error())
+			return
+		}
+		if !configsEqual(live, state.Config.ValueString()) {
+			state.Config = types.StringValue(live)
+		}
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
